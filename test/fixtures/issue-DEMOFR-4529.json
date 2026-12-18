@@ -1,0 +1,1416 @@
+{
+  "expand": "xxxxxxxxxxxxxx,xxxxx,xxxxxx,xxxxxxxxxx,xxxxxxxx,xxxxxxxxx,xxxxxxxxxxxxxxxxxxxxxxxx",
+  "id": "000000",
+  "self": "xxxxxxxx",
+  "key": "DEMOFR-4529",
+  "fields": {
+    "summary": "xxxxxxxxx xxxx xxxxxxxxxx: xxxx xxxxxx",
+    "issuetype": {
+      "self": "xxxxxxxx",
+      "id": "00000",
+      "description": "xxxxxxx xxxxx xxxxxxxxxxxxx xx xxxxxxxx xxxxxxxxx xx xxxx xxxxx.",
+      "iconUrl": "xxxxx://xxx.xxxxxxxxx.xxx/xx/xxxx/xx0x0000-00x0-0x00-x00x-0x0x0x000x00/xxxx/xxx/0/xxxxxxxxx_xxxxxx/xxxx/xxxx/xxxxxxxxx/xxxxxx/00000?xxxx=xxxxxx",
+      "name": "xxxxx",
+      "subtask": false,
+      "avatarId": 0,
+      "hierarchyLevel": 0
+    },
+    "created": "2026-09-02T13:33:14.509+0200",
+    "description": {
+      "type": "doc",
+      "version": 1,
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxx xxx xxxxxxxxxxx xxxxxx x xxx xxxxxx xxxxxxxxx xxxx "
+            },
+            {
+              "type": "inlineCard",
+              "attrs": {
+                "url": "xxxxx://xxxxxxxxx.xxxxxxxxx.xxx/xxxx/xxxxxx/xx/xxxxx/000000000/xxxxxx-0000+xxxxxxxxxxx+xxx+xxxxxxxxx+xxxxx+xxxx+xxxxxxxxxxxxxxxxxxxx#xxx(xx)-xxxxx-xxxxxx%0x",
+                "localId": "000xx0xxxxx0"
+              }
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxx xxxx xxxxxxx (xxx xxxxxxxxxxx xxxxxxxx, xxxx x xxxxxx)"
+            }
+          ],
+          "attrs": {
+            "localId": "000xx0x00xx0"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxx-xxxxxx-xxxxxxx",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "xx00000x00x0"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xx xxx xxxxxx x xxx xxxxx (xxx xxxxxxx) xxx xxxx xx’xx xxxx xx xxxxxx xxxxx xxxxxxx xx xxx xxxx xxxxx xxxxxxxxxx."
+            }
+          ],
+          "attrs": {
+            "localId": "00x0x0000x00"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xx xxxxxxx, xx xxx xxxx xxxxxxxxxxxxxxx xxxxxxx."
+            }
+          ],
+          "attrs": {
+            "localId": "0000000xx00x"
+          }
+        },
+        {
+          "type": "codeBlock",
+          "attrs": {
+            "localId": "00x0x000xx0x",
+            "wrap": true
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxx xxxxxxxxx xxxxxxxxxxxxxxx<xxxxx = xxxxx> xxxxxxx xxxxxxxxxx {\n    xxxxxxxxxx: xxxxxxx,\n    xxxxx: xxxxx[],\n    xxxxxxxxxxxxx: xxxxxxx\n}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxx xxxx xxxxx "
+            },
+            {
+              "type": "text",
+              "text": "xxxxx = xxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xx 000% xxxxxxxx xxxxxxxxxx — xxxxx xxxxxxxx xxxx "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxxxx (xxxxxxxxxxxxx, xxxxxxxxxxxxxx, xxxxx_xx, xxxx, xx) xxxxxxxxx xx xxxx xxxxxxx "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxxxx<xxxxx>",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", xxxxxxxxx, xx xxxxxxxx xxxxx xxxxxxxx xx xxxx xxxxxxxxx. "
+            },
+            {
+              "type": "text",
+              "text": "xxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxx "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxxxxxxxxx xxxx xx xxxxxxx."
+            }
+          ],
+          "attrs": {
+            "localId": "000xx00x0xx0"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": " "
+            }
+          ],
+          "attrs": {
+            "localId": "0x000000000x"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "0x00xxxxx000"
+          }
+        },
+        {
+          "type": "codeBlock",
+          "attrs": {
+            "localId": "xxx0000x000x",
+            "wrap": true
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxx xxxxx: xxxxxxxxxxxxxxx<xxxxxxxxxxxxxxx> = {\n    xxxxxxxxxxxxx, xxxxxxxx: xxxxxxxxxxxxx[xxxxxxxxxxxxx.xxxxxxxxx], xxxx,\n    xxxxxxxxxx: xxxx, xxxxxxxxxxxxx: xxxxx,\n    xxxxx: xxxxxx.xxx(xxxxx => ({ ...xxxxx })),\n};"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxx xxxxxxxx xxxxxxx xxxx xx xxxx xxx xx xxxxxx/xxxxxxx-xxxxxxxx xxxxxx — "
+            },
+            {
+              "type": "text",
+              "text": "xxxxx = xxxxxxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxxxxxx xxx xxxxxx xxxxxx xxxxxxx"
+            }
+          ],
+          "attrs": {
+            "localId": "00000x00xx00"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxx-xxxx xxxxxxxx xxx xx xxxxxx",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "x"
+            }
+          ],
+          "attrs": {
+            "localId": "xx0x00x0000x"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxx()",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxxxx xxxx "
+            },
+            {
+              "type": "text",
+              "text": "[xxxxxxxxx, xxxxxxx, xxxxxxx]",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxx xxxxxxx "
+            },
+            {
+              "type": "text",
+              "text": "xxx xxxxxxxx",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxx xxxxxxxxxx xxxxx ("
+            },
+            {
+              "type": "text",
+              "text": "{ xxxxxxxxxxxxx, xxxxxxxx, xxxxxxxx }",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", xxxxxxx xxx xxxxx xxxxxx' xxxxx xxxx xxx xxxxx). "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxxxx.xxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xx x xxxxxx xxx-xxxxx xxxxxx, xxx "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxx.xx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxxxxx xxxx xxx xxxxx xxxx xxxxx xxxx xx "
+            },
+            {
+              "type": "text",
+              "text": "xxxxx.xxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxx "
+            },
+            {
+              "type": "text",
+              "text": "{ ...xxxx, xxxx: xxxxx.xxxx, ... }",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ". xx xxxxxxx xxxxx xxxxxxx xxx xxxxx xxxxxx xxxx xxx "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", xxxxx xxxx xx xxxxx 0 xx xxx 0 xxxxxx xxx xx xxxxxxxxx "
+            },
+            {
+              "type": "text",
+              "text": "xxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxx xxx xxxxxx xxx xxxx-xxxxx xxxxxxxxx xxxx xx xxxxxxxx xx xxxx (xxxxxxxx xx xxxxx xxxxxxx xxxx xx xxxxxxxx xxxx "
+            },
+            {
+              "type": "text",
+              "text": "\"xx-xxxxx\"",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxxxxxx "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxx.xxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "/"
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ")."
+            }
+          ],
+          "attrs": {
+            "localId": "x0000xx00000"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxx xxxx xxx-xxxx xxxxxxx.",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxxxxxx'x "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxx()",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxxxxxx "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxxxx<xxxxxxxxxxxxxxx>[]",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " (xxx xxxxx xxx xxxxx)."
+            }
+          ],
+          "attrs": {
+            "localId": "00x000x000x0"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": " "
+            }
+          ],
+          "attrs": {
+            "localId": "x0000xxx0x0x"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "x000000000xx"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxxxx xxxx xxxxx xxxxxxx xx xxxx xxxxxxxxx xx xxxxxxx."
+            }
+          ],
+          "attrs": {
+            "localId": "0000000xx000"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xx'x xxxx xxxxxx xxxxxx/xxxxxxxxx, xxxxx xxxxxxxxxxxx. xxx xxx xxxx xxxxxxxxxxx ("
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxx xxxxxxx xxxxx, xxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ") xxxx xxxxxx xx xxx "
+            },
+            {
+              "type": "text",
+              "text": "xxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxxxxxx, xxxxx xx x xxxxxxxx \"xxxx xxx\" xxxx xxxx xxxxxxxx xxxxx "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxxxxx — xx xxxxxx xxxxx xx xxxxxxx, xx "
+            },
+            {
+              "type": "text",
+              "text": "{ ...xxxx, xxxx, xxxxxxxxxxxxx, xxxxxxxx }",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xx "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxx.xx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxxxx xxxxxxxxx xxxxxxxxxx xx xxxx "
+            },
+            {
+              "type": "text",
+              "text": "xxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxxxxxxx xxxxxxxx."
+            }
+          ],
+          "attrs": {
+            "localId": "xxx0xx0x000x"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxx xxx xxxxxxxxxxxxx xxx xxxxxxxxxx-xxxxxxxx xxxxxxx xxxxxxxxx xxxx xxx x xxxx xxxxxxxx xxxx xxx (xx xxxxxx xxxxxxx-xxxx xxxxxxxx), xx xxxx xxxxxxxx xx xxxxxxxxx xxx xxxx."
+            }
+          ],
+          "attrs": {
+            "localId": "0000x000x0x0"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": " "
+            }
+          ],
+          "attrs": {
+            "localId": "00x00x0000x0"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "000x0x00x00x"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " xxxxx xxx xxxx xxxxxxx, xxx xx x xxxxxxxx xxxxxx, xxx xxxxxxxx xxxxxx xxxx xxxxxxxxxxxxx'x. xxx xxxxxxxxxx: xxxxxxxxxxxxx xxxxx xxxxx xxxx-xxxxxxxx xxxxxx (xxxx xxxxxx xxxxxx), xx xxx xxxxxxxx xx xxxxxxxx. xxxxxxxxxxxxxx'x xxx xxxxxxxxx xxxxxx  "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxx xxxxx",
+              "marks": [
+                {
+                  "type": "em"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "xxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "xx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " — xxxx xx xxxxx xxxxx xx "
+            },
+            {
+              "type": "text",
+              "text": "xxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " — xx xxxxxxx xxxxxxxxxxxxx xxx xxxxxxx (xx xx xxxxxxxx xxxx), xxxxx xxxxx xxxxxx xxx'x xxxxxxx. xxxx xxxxxxx xxxxx xxxxx, xxx xxxxx xx xxx xxxx xxxxxxx-xxxxxxx xxxx (xx xxx'x xxxxxxxxxxxx x xxxxxxx xxxx xxxxx xx xxxxxxx, xx xxx xxxx xx xxxxx xx "
+            },
+            {
+              "type": "text",
+              "text": "xxxxx.xxxxxxxx === xxxxxxxxxxxxx.xxxxxxxxx",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "):"
+            }
+          ],
+          "attrs": {
+            "localId": "xxx0x0xx00x0"
+          }
+        },
+        {
+          "type": "codeBlock",
+          "attrs": {
+            "localId": "0xxx00000000",
+            "wrap": true
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "xx (xxxxx.xxxxxxxx === xxxxxxxxxxxxx[xxxxxxxxxxxxx.xxxxxxxxx]) {\n    xxxxx xxxxxxxxxxxxxx = xxxxx xx xxxxxxx xx xxxxxxxxxxxxxxx<xxxxxxxxxxxxxxx>;\n    // ...\n}"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": " "
+            }
+          ],
+          "attrs": {
+            "localId": "00xx000x00x0"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxx",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "x0x000000x00"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxx xxx xxx xxxxx xxxxx xxx xxxxxxxxx xxxxxxxx. (xxxxx xxxxx xxx xxxxxxxx xxxxx xxx)"
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "x/xx",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ":"
+            }
+          ],
+          "attrs": {
+            "localId": "0x000000xxxx"
+          }
+        },
+        {
+          "type": "bulletList",
+          "content": [
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "x000xx0xx000"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxxxxxxxxxxxxx xxxxxxx "
+                    },
+                    {
+                      "type": "text",
+                      "text": "xxxxxxxxxxxxxxx<xxxxxxxxxxxxxxx>[]",
+                      "marks": [
+                        {
+                          "type": "code"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " (xxx xxxxx xxx xxxxx)."
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "x0xxx0xx0x00"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "x0xx0000x00x"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxxxxxxxxxxx xxx xxxxxx xxxxxx xxx xxxxxxxxx xxxxx (xxxx xx xxxxxxxxxxxxxxxx xxxx xx xx xxxxxx)."
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "00x0xx00x000"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "x0xx00000x0x"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxxxxxx xxxxx xx xxxxxxx xxxx xxxxxxxxx."
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "00x0000x000x"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "00000x0x00xx"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxxxxxx xxxxx xxx xxx xxxxxx xxx xxxxxxx xx xxxxxxxxxx."
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "x000x00xx00x"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "0000x00x0000"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxx xxxxxxxxxx xxxxx xxxx (xxx xxxxxxxxx, xxxxx xxx xxxx)"
+                    },
+                    {
+                      "type": "hardBreak"
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "x00000x00000"
+                  }
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "0x00x0000x0x"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxx:"
+            }
+          ],
+          "attrs": {
+            "localId": "00x0000x00x0"
+          }
+        },
+        {
+          "type": "bulletList",
+          "content": [
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "x00x000000x0"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxxx/xxxxx/xxxxxxx-xxxxxx-xxxxxxx/xxxx-xxxxxxxx/000/xxxxxxxx",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxxx/xxxxx/xxxxxxx-xxxxxx-xxxxxxx/xxxx-xxxxxxxx/000/xxxxxxxx"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " (xxxxxx xxx xxxxxxxx)"
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "000000x00xx0"
+                  }
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "xxxxx000x0x0"
+          }
+        },
+        {
+          "type": "bulletList",
+          "content": [
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "0xx0x00xx0xx"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxxx/xxxxx/xxxxxxxxxxxxxxxxxxxxxxx/xxxx-xxxxxxxx/000/xxxxxxxx",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxxx/xxxxx/xxxxxxxxxxxxxxxxxxxxxxx/xxxx-xxxxxxxx/000/xxxxxxxx"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "0000x0x0x0x0"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "0000xx0xx0xx"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxxx/xxxxx/xxxxxxxxxxxxxxxxxxxx/xxxx-xxxxxxxx/000/xxxxxxxx",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxxx/xxxxx/xxxxxxxxxxxxxxxxxxxx/xxxx-xxxxxxxx/000/xxxxxxxx"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " (xx xxxx xxxxxx, xxxx x xxxx)"
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "x000xxx0000x"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "0xx0x0000000"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxxx/xxxxx/xxxxxxxxxxxxxxxxxxxxx/xxxx-xxxxxxxx/000/xxxxxxxx",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxxx/xxxxx/xxxxxxxxxxxxxxxxxxxxx/xxxx-xxxxxxxx/000/xxxxxxxx"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "000x000x0000"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "x0000x0x0x0x"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxxx/xxxxx/xxxxxxx-xxxx/xxxx-xxxxxxxx/00/xxxxxxxx",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxxx/xxxxx/xxxxxxx-xxxx/xxxx-xxxxxxxx/00/xxxxxxxx"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "xx0000000000"
+                  }
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "0x00xxx000x0"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxxxxx:"
+            }
+          ],
+          "attrs": {
+            "localId": "xxxx00x00000"
+          }
+        },
+        {
+          "type": "bulletList",
+          "content": [
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "000x00000x00"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxxx "
+                    },
+                    {
+                      "type": "text",
+                      "text": "xxxxx://xxxxxxxxx.xxxxxxxxx.xxx/xxxxxx/xxxxxx-0000",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "xxxxx://xxxxxxxxx.xxxxxxxxx.xxx/xxxxxx/xxxxxx-0000"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": " xxxx xxxx. "
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "000x00x0x00x"
+                  }
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "000000xxxx00"
+          }
+        }
+      ]
+    },
+    "comment": {
+      "comments": [
+        {
+          "self": "xxxxxxxx",
+          "id": "0000000",
+          "author": {
+            "self": "xxxxxxxx",
+            "accountId": "xxxxxxxx",
+            "emailAddress": "xxxxxxxx",
+            "avatarUrls": "xxxxxxxx",
+            "displayName": "xxxxxxxx",
+            "active": true,
+            "timeZone": "Europe/Warsaw",
+            "accountType": "xxxxxxxx"
+          },
+          "body": {
+            "type": "doc",
+            "version": 1,
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "xxxxxxx xxxxx "
+                  },
+                  {
+                    "type": "text",
+                    "text": "xxxxx://xxxxxxxxx.xxxxxxxxx.xxx/xxxxxx/xxxxxx-0000",
+                    "marks": [
+                      {
+                        "type": "link",
+                        "attrs": {
+                          "href": "xxxxx://xxxxxxxxx.xxxxxxxxx.xxx/xxxxxx/xxxxxx-0000"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "text",
+                    "text": " xxx xx xxxxx"
+                  }
+                ],
+                "attrs": {
+                  "localId": "x00000000x00"
+                }
+              }
+            ]
+          },
+          "updateAuthor": {
+            "self": "xxxxxxxx",
+            "accountId": "xxxxxxxx",
+            "emailAddress": "xxxxxxxx",
+            "avatarUrls": "xxxxxxxx",
+            "displayName": "xxxxxxxx",
+            "active": true,
+            "timeZone": "Europe/Warsaw",
+            "accountType": "xxxxxxxx"
+          },
+          "created": "2026-11-25T16:41:23.352+0100",
+          "updated": "2026-11-25T16:41:23.352+0100",
+          "jsdPublic": true
+        }
+      ],
+      "self": "xxxxxxxx",
+      "maxResults": 1,
+      "total": 1,
+      "startAt": 0
+    },
+    "reporter": {
+      "self": "xxxxxxxx",
+      "accountId": "xxxxxxxx",
+      "emailAddress": "xxxxxxxx",
+      "avatarUrls": "xxxxxxxx",
+      "displayName": "xxxxxxxx",
+      "active": true,
+      "timeZone": "Europe/Warsaw",
+      "accountType": "xxxxxxxx"
+    },
+    "assignee": {
+      "self": "xxxxxxxx",
+      "accountId": "xxxxxxxx",
+      "emailAddress": "xxxxxxxx",
+      "avatarUrls": "xxxxxxxx",
+      "displayName": "xxxxxxxx",
+      "active": true,
+      "timeZone": "Europe/Warsaw",
+      "accountType": "xxxxxxxx"
+    },
+    "fixVersions": [],
+    "priority": {
+      "self": "xxxxxxxx",
+      "iconUrl": "xxxxx://xxxxxxxxx.xxxxxxxxx.xxx/xxxx/xxx/0/xxxxxxxxx_xxxxxx/xxxx/xxxx/xxxxxxxx/xxxxxx/00000?xxxx=xxxxxx",
+      "name": "xxxxxx",
+      "id": "00000"
+    },
+    "updated": "2026-12-15T19:25:26.220+0100",
+    "status": {
+      "self": "xxxxxxxx",
+      "description": "xxxx xxxxxx xx xxxxxxx xxxxxxxxxx xx xxxx xxxxxxxx (xxxxxxxx xx 0 xxx 0000 00:00 xxx)",
+      "iconUrl": "xxxxx://xxxxxxxxx.xxxxxxxxx.xxx/xxxxxx/xxxxx/xxxxxxxx/xxxxxxx.xxx",
+      "name": "xx xxxxxxx",
+      "id": "00000",
+      "statusCategory": {
+        "self": "xxxxxxxx",
+        "id": 0,
+        "key": "indeterminate",
+        "colorName": "yellow",
+        "name": "xx xxxxxxxx"
+      }
+    }
+  }
+}

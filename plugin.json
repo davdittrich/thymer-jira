@@ -1,0 +1,7 @@
+{
+  "ver": 1,
+  "name": "Jira",
+  "icon": "ticket",
+  "description": "Read-only Jira Cloud links, JQL import, and one-way sync.",
+  "custom": { "site": "", "template": "%key% %summary% (%status%)", "level": "minimal", "targets": [], "fields": { "minimal": [{ "id": "summary", "name": "Summary" }, { "id": "status", "name": "Status" }], "extended": [{ "id": "priority", "name": "Priority" }, { "id": "assignee", "name": "Assignee" }, { "id": "description", "name": "Description" }], "complete": [{ "id": "comment", "name": "Comments" }] } }
+}

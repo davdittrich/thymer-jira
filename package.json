@@ -1,0 +1,23 @@
+{
+  "name": "thymer-jira",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.3"
+  },
+  "scripts": {
+    "dev": "node dev.js",
+    "build": "node dev.js --once",
+    "test": "timeout -k 1 10 node --test --test-timeout=500 test/*.test.js",
+    "check": "tsc -p jsconfig.json --noEmit && node dev.js --check"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "chrome-remote-interface": "0.34.0",
+    "esbuild": "0.28.2",
+    "thymer-line-commands": "git+https://github.com/davdittrich/thymer-line-commands.git#v1.0.1",
+    "typescript": "7.0.2"
+  }
+}

@@ -1,0 +1,1039 @@
+{
+  "expand": "xxxxxxxxxxxxxx,xxxxx,xxxxxx,xxxxxxxxxx,xxxxxxxx,xxxxxxxxx,xxxxxxxxxxxxxxxxxxxxxxxx",
+  "id": "000000",
+  "self": "xxxxxxxx",
+  "key": "DEMOFR-4559",
+  "fields": {
+    "summary": "xxxxxx xxxxxxx xxxxxxxxxx xxx",
+    "issuetype": {
+      "self": "xxxxxxxx",
+      "id": "00000",
+      "description": "xxxxxxx xxxxx xxxxxxxxxxxxx xx xxxxxxxx xxxxxxxxx xx xxxx xxxxx.",
+      "iconUrl": "xxxxx://xxx.xxxxxxxxx.xxx/xx/xxxx/xx0x0000-00x0-0x00-x00x-0x0x0x000x00/xxxx/xxx/0/xxxxxxxxx_xxxxxx/xxxx/xxxx/xxxxxxxxx/xxxxxx/00000?xxxx=xxxxxx",
+      "name": "xxxxx",
+      "subtask": false,
+      "avatarId": 0,
+      "hierarchyLevel": 0
+    },
+    "created": "2026-09-23T10:31:58.207+0200",
+    "description": {
+      "type": "doc",
+      "version": 1,
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxxxx xxxxxxxxxx xx "
+            },
+            {
+              "type": "inlineCard",
+              "attrs": {
+                "url": "xxxxx://xxxxxxxxx.xxxxxxxxx.xxx/xxxxxx/xxxxxx-0000",
+                "localId": "00x00000xx0x"
+              }
+            },
+            {
+              "type": "text",
+              "text": " "
+            }
+          ],
+          "attrs": {
+            "localId": "00000000x00x"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxxx:",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "xx00x0x00x0x"
+          }
+        },
+        {
+          "type": "bulletList",
+          "content": [
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "00000x00x0x0"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxxx xx xxxxxxxxxx (xxx xxxx xxx xx xxxx-xxxxxxx/xxxxxxxxxxx xxxx xxx xxxxxxxx, xx xxxx) "
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "0x0000xxx0x0"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "0x00000x00xx"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxx xxxxxxxx:"
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "x00x0x00xxx0"
+                  }
+                },
+                {
+                  "type": "bulletList",
+                  "content": [
+                    {
+                      "type": "listItem",
+                      "attrs": {
+                        "localId": "00000x0xxx00"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "xxxxxxxx xxxxxxxx xxxxxxx xxx xxxxx xxxxxx xxx xxx xxxx xx xxxxxx"
+                            }
+                          ],
+                          "attrs": {
+                            "localId": "x0xx0x0x0x0x"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "listItem",
+                      "attrs": {
+                        "localId": "x0x00xx0x000"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "xxxxx xxxxxxxxxx xx xxxxxxx xxxx xx xxxxxxxxxx xxx xxx xxxxxx xxxx xxxx xx xxxxxxx xxxx xxx xxxxxxx"
+                            }
+                          ],
+                          "attrs": {
+                            "localId": "000x0x0x00xx"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "listItem",
+                      "attrs": {
+                        "localId": "0xx00x000xxx"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "xxxxx xxxxxx xx xxxxxxxx xxxxx "
+                            }
+                          ],
+                          "attrs": {
+                            "localId": "x0xx0x0000xx"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "listItem",
+                      "attrs": {
+                        "localId": "0xx0x00xxxx0"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "xxxxxx xxxxxx xxxxx x xxxxxx xxxxx xxxxxxxxxx xxxx"
+                            }
+                          ],
+                          "attrs": {
+                            "localId": "00000x00xxx0"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "listItem",
+                      "attrs": {
+                        "localId": "000xxxxxx0xx"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "xxxx xxxxx/xxxxxxx xxxxxxx xx xxx xx xxxxxxx xxxxxxx xx xxxxxxxxx xx xxx xxx xxxxxx xxxxxxxxxx "
+                            }
+                          ],
+                          "attrs": {
+                            "localId": "00x00x00xxxx"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "000x0xxx0x0x"
+                  }
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "000x000x0xx0"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxx xxx:",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "x000xx00000x"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxx xxx xxxxxxxxx xxxxxxxxx xx xxxxxx xxxxxxxx xxxx xx xxxxx-xxx "
+            }
+          ],
+          "attrs": {
+            "localId": "00x000x00x00"
+          }
+        },
+        {
+          "type": "bulletList",
+          "content": [
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "000xx00xxx00"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxxxxx xxxxxxxxx xxxx xxxxx-xxx xxx xxx xxxxxx xxxxxxxxxx → xxxxxxx xxxxxxxxxxxxxxxx xx xxxxxx:"
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "xxxx0000xxx0"
+                  }
+                },
+                {
+                  "type": "bulletList",
+                  "content": [
+                    {
+                      "type": "listItem",
+                      "attrs": {
+                        "localId": "0000000x0x00"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "xxxxxxx xxxxxx xx xxx xx xxxxxxxx xxxxxxx"
+                            }
+                          ],
+                          "attrs": {
+                            "localId": "0x0000000x0x"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "listItem",
+                      "attrs": {
+                        "localId": "0x00xx00x000"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "xxxxxxxxxxxxxxxxxx__x xxxxxx xxx xxxxxxxxxx xxxx xxxxxxxx xxxxx"
+                            }
+                          ],
+                          "attrs": {
+                            "localId": "000x000xx0xx"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "x0x0000x000x"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "0x0xxx00000x"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxxxxx x xxxxx xxxxxxx xxxx xxxxx-xxx → xxxxxxx xxxx xxxxxxxx xxxxxxx xxxx xx xxxxxxxxxx xxxxxxx, xxxxx xx xxx xxxxx, xxxxxxx xxx xxxx xx xxxxxxx "
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "xxx0x00xx000"
+                  }
+                },
+                {
+                  "type": "bulletList",
+                  "content": [
+                    {
+                      "type": "listItem",
+                      "attrs": {
+                        "localId": "x00xx00000xx"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "xxxx: xx xxx xxxxxxx xxxxx xxxxxxxxx xx xxxx xx xxx xxx xxxxxxxx, xxx x xxxxxx ‘xxxx’ xxxxx xxxx x xxxxx xxxxxxxxx xx xxxx xx xxxxxx xxxxxxxx xxxxxx."
+                            }
+                          ],
+                          "attrs": {
+                            "localId": "x000x000x000"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "000000000xx0"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "0x0xxx000000"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxxxxx xxxxxxxxxxxxxxxxxx xxxxxx xxx xxxxxxxxx xxxx xxxxxxxx → xxxxx xxxxx xxxxxxx xxx xxxxxxxxxx xx xxx xxxxxxxxxxxxxxxxx__x xxxxxx xxxx xxxxxxxxxxxx__x xxxxxxxxxx, xxxx xxxxxxxx xxx xxxxxxx xxxxxx’x xxxxxxxxxx xxxxxxxx xxxxxxxx xx (x.x. xxxx / xxxxxxxxxx)"
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "xxx0000x0x00"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "0x0000xx000x"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxx xxxxxxx xxxxx xx xx x xxxxxx xxxx xxxxx xxx xxxxxxx xxxxxxxx"
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "xx0x0000xx0x"
+                  }
+                },
+                {
+                  "type": "bulletList",
+                  "content": [
+                    {
+                      "type": "listItem",
+                      "attrs": {
+                        "localId": "xxx0000000x0"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "xxxx xxxxxx xxxxxx xxx xxx xxxxxxxxxx xxxx xxx"
+                            }
+                          ],
+                          "attrs": {
+                            "localId": "0x0x0000x0xx"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "listItem",
+                      "attrs": {
+                        "localId": "x000xx0000x0"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "xx xxxxxx xxxx xxx xxxxxxxxxx xxxxxx xxxxxxxx xxx xxx xx xxxxxxx xxx xxx"
+                            }
+                          ],
+                          "attrs": {
+                            "localId": "0x0x00x0x00x"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "listItem",
+                      "attrs": {
+                        "localId": "x000x00xx0xx"
+                      },
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "xxxxx xx xxx xxxxxx xxxxxxx xxxxxx xx x xxxxxxxxx xxx xxxxxxxxxx xxxx"
+                            }
+                          ],
+                          "attrs": {
+                            "localId": "xx00x0000x00"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "x00xxxx0x000"
+                  }
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "x0000000xxx0"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxx:",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "x00000000000"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxx xxxxxxxxx xx xxxxxxxxxx"
+            }
+          ],
+          "attrs": {
+            "localId": "0x0x00000xxx"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxx xxxxx xxxx xxx xxxxxxx xxxxxxx xxxxxxxxx xx xxx xxxxxx xxxxxxxxxx"
+            }
+          ],
+          "attrs": {
+            "localId": "xxxxxx00x00x"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxx xxxxxxxxx xx xxxxxxxxx xxxxx xx ‘xxxx xxxxxxxx’"
+            }
+          ],
+          "attrs": {
+            "localId": "0x0000000xx0"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxx:",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "xxxxx xxxxxxx xxxx",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "xxxxx://xxxxx.xxxxxxxxx.xxx/x/xxxxxxxxxxxx?xxxxxxx=x%00xx0xxxx0xxxxxxxx_xxxxxxxxxxxxxxxxx0x0xxxxxxxxxxxxxxxx0xxxxxxxxxx&xxxxxxxxxxx=00x00xxxxxx0xxxxxxxxxxxxxxx0xxxxxx&xxxxxxxx=xxxxx%0x%0x%0xxxxxxxxxxxxxx-xx.xxxxxxxxxx.xxx%0x%0xx%0x%0xx%0xxxxxxxxx%0xxxxx_xxxxxxxx_xxxxxxxxx_xxx%0xxxxxx0xxxxxxxxxxxx0xxxxxxx0xxxxxxx_x0_xxxxxxxx0&xxxxxxx=xxxxx%0x%0x%0xxxxxxxxxxxxxx-xx.xxxxxxxxxx.xxx%0xxxxxxxxx%0xxxxx_xxxxxxxx_xxxxxxxxx_xxx%0xxxxxxxxxx%0xxxxxxxxxxx%0xxxxxxx-0000+xxxx+%0x+xxxxxxxxxx-00000000_000000-xxxxxxx+xxxxxxxxx.xx0%0xxxx%0x0&xxxxxxx=000000000000x00000x0x0000x00x0000000000000xx0000xx00xx0000000000000000000000000000xxxxx00x000x0x000x00x00000xx00&xxxxxxxx=00%0xxxxxxxx_xxxxxxxxxxxxxxxxxx00x0x0xxxxxxxxxxxxxxxxxxx0xxxx%00xxxxxx.x0&xxxxxxxxxxx=0x0x0000-000x-0x00-x000-0000000x00x0&xxxxxxxx=00000000-x000-0x00-xx00-x00xx00000x0&xxxxxx=0xx0x0x0-000x-0xxx-0xx0-0x0xxx00x000&xxxxxxxxxx=xxxxxxx&xxxxxxxxxxx=xxxxxxxxx&xxxxxxx=xxxxxxxxxxxxxxxx_xxxxxxxxx&xxxxxxxxx=xxxxxxxxxxxxxxxxxxxxxx"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "hardBreak"
+            }
+          ],
+          "attrs": {
+            "localId": "0x00xxxxx0x0"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxx:",
+              "marks": [
+                {
+                  "type": "strong"
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "00000x0xx0xx"
+          }
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxx xxxxxx xxx xxxx xxxx xxxxxxxx xx xxxx xxx. xx xx xxxxxxxxx xx "
+            },
+            {
+              "type": "inlineCard",
+              "attrs": {
+                "url": "xxxxx://xxxxxxxxx.xxxxxxxxx.xxx/xxxxxx/xxxxxx-0000",
+                "localId": "x00000000x00"
+              }
+            },
+            {
+              "type": "text",
+              "text": ", xx xxxx xxxx xxxx xx xx xxxxxxxx xx xxxxxx xxxxxxxxxxxx xxxxxx xxxxx xxx xxx xx."
+            }
+          ],
+          "attrs": {
+            "localId": "000000000000"
+          }
+        },
+        {
+          "type": "bulletList",
+          "content": [
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "x0x00x0xx000"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxx/xxxxx/xxxxxxx-xxxxxxx/xxxx-xxxxxxxx/0/xxxxxxxx",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxx/xxxxx/xxxxxxx-xxxxxxx/xxxx-xxxxxxxx/0/xxxxxxxx"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "xxxx0xxx0000"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "xx0xxx00x000"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxx/xxxxx/xxxxxxx-xxxxxxxx-xxxxx/xxxx-xxxxxxxx/0/xxxxxxxx",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxx/xxxxx/xxxxxxx-xxxxxxxx-xxxxx/xxxx-xxxxxxxx/0/xxxxxxxx"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "000x000000xx"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "x000x0x00xx0"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xx/xxxxx/xxx-xxxxxxx-xxxxxxx/xxxx-xxxxxxxx/0/xxxxxxxx",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xx/xxxxx/xxx-xxxxxxx-xxxxxxx/xxxx-xxxxxxxx/0/xxxxxxxx"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "000xx00xx000"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "0x0000x000x0"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xx/xxxxx/xxxxxxxxxx/xxxx-xxxxxxxx/000/xxxxxxxx",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xx/xxxxx/xxxxxxxxxx/xxxx-xxxxxxxx/000/xxxxxxxx"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "x00x0x0xxx0x"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "00x0xx0xx000"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxx/xxxxx/xxx-xxxx/xxxx-xxxxxxxx/0/xxxxxxxx",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xxx/xxxxx/xxx-xxxx/xxxx-xxxxxxxx/0/xxxxxxxx"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "00000x0xxxx0"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "attrs": {
+                "localId": "00x000x00xx0"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xx/xxxxx/xxxxxxxxxx-xxxx-xxxxxxx/xxxx-xxxxxxxx/00/xxxxxxxx",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "xxxxx://xxxxx.xxxxxxxxx.xxx/xxxxxxxx/xx/xxxxx/xxxxxxxxxx-xxxx-xxxxxxx/xxxx-xxxxxxxx/00/xxxxxxxx"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "attrs": {
+                    "localId": "000000x0x000"
+                  }
+                }
+              ]
+            }
+          ],
+          "attrs": {
+            "localId": "x0000xx00xx0"
+          }
+        }
+      ]
+    },
+    "comment": {
+      "comments": [
+        {
+          "self": "xxxxxxxx",
+          "id": "0000000",
+          "author": {
+            "self": "xxxxxxxx",
+            "accountId": "xxxxxxxx",
+            "emailAddress": "xxxxxxxx",
+            "avatarUrls": "xxxxxxxx",
+            "displayName": "xxxxxxxx",
+            "active": true,
+            "timeZone": "Europe/London",
+            "accountType": "xxxxxxxx"
+          },
+          "body": {
+            "type": "doc",
+            "version": 1,
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "emoji",
+                    "attrs": {
+                      "shortName": ":xxxx_xx:",
+                      "id": "xxxxxxxxx-xxxx_xx",
+                      "text": ":xxxx_xx:"
+                    }
+                  },
+                  {
+                    "type": "text",
+                    "text": " "
+                  },
+                  {
+                    "type": "text",
+                    "text": "xxxx xxxxx",
+                    "marks": [
+                      {
+                        "type": "strong"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x xxxx xxxx xxx xxxxxxxxxxxx xxxx xx xxxx xxxxxx xxx xxxxxxx."
+                  }
+                ],
+                "attrs": {
+                  "localId": "000x000xx00x"
+                }
+              }
+            ]
+          },
+          "updateAuthor": {
+            "self": "xxxxxxxx",
+            "accountId": "xxxxxxxx",
+            "emailAddress": "xxxxxxxx",
+            "avatarUrls": "xxxxxxxx",
+            "displayName": "xxxxxxxx",
+            "active": true,
+            "timeZone": "Europe/London",
+            "accountType": "xxxxxxxx"
+          },
+          "created": "2026-12-07T10:14:46.951+0100",
+          "updated": "2026-12-07T10:14:46.951+0100",
+          "jsdPublic": true
+        },
+        {
+          "self": "xxxxxxxx",
+          "id": "0000000",
+          "author": {
+            "self": "xxxxxxxx",
+            "accountId": "xxxxxxxx",
+            "emailAddress": "xxxxxxxx",
+            "avatarUrls": "xxxxxxxx",
+            "displayName": "xxxxxxxx",
+            "active": true,
+            "timeZone": "Europe/Warsaw",
+            "accountType": "xxxxxxxx"
+          },
+          "body": {
+            "type": "doc",
+            "version": 1,
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "emoji",
+                    "attrs": {
+                      "shortName": ":xxxx_xxx:",
+                      "id": "xxxxxxxxx-xxxx_xxx",
+                      "text": ":xxxx_xxx:"
+                    }
+                  },
+                  {
+                    "type": "text",
+                    "text": " "
+                  },
+                  {
+                    "type": "text",
+                    "text": "xxxx xxxxxxx",
+                    "marks": [
+                      {
+                        "type": "strong"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "xxxxxxx xxxxxx xxxxxxx xx xxxxxxxxxxx xxxxxx xxx xx xxxxxx xxxxx xx xxxxxxx"
+                  }
+                ],
+                "attrs": {
+                  "localId": "000x000x0xx0"
+                }
+              }
+            ]
+          },
+          "updateAuthor": {
+            "self": "xxxxxxxx",
+            "accountId": "xxxxxxxx",
+            "emailAddress": "xxxxxxxx",
+            "avatarUrls": "xxxxxxxx",
+            "displayName": "xxxxxxxx",
+            "active": true,
+            "timeZone": "Europe/Warsaw",
+            "accountType": "xxxxxxxx"
+          },
+          "created": "2026-12-09T11:59:07.451+0100",
+          "updated": "2026-12-09T11:59:07.451+0100",
+          "jsdPublic": true
+        },
+        {
+          "self": "xxxxxxxx",
+          "id": "0000000",
+          "author": {
+            "self": "xxxxxxxx",
+            "accountId": "xxxxxxxx",
+            "emailAddress": "xxxxxxxx",
+            "avatarUrls": "xxxxxxxx",
+            "displayName": "xxxxxxxx",
+            "active": true,
+            "timeZone": "Europe/Warsaw",
+            "accountType": "xxxxxxxx"
+          },
+          "body": {
+            "type": "doc",
+            "version": 1,
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "xxxxxxx xxxxxx "
+                  },
+                  {
+                    "type": "inlineCard",
+                    "attrs": {
+                      "url": "xxxxx://xxxxxxxxx.xxxxxxxxx.xxx/xxxxxx/xxxxxx-0000",
+                      "localId": "0x0x0xx000x0"
+                    }
+                  },
+                  {
+                    "type": "text",
+                    "text": " xxxxxxx xx xxxxxxx xxxxxxxxxx xx xxxx xxxxxxxxxxx xxxxxx"
+                  }
+                ],
+                "attrs": {
+                  "localId": "00x00x00000x"
+                }
+              }
+            ]
+          },
+          "updateAuthor": {
+            "self": "xxxxxxxx",
+            "accountId": "xxxxxxxx",
+            "emailAddress": "xxxxxxxx",
+            "avatarUrls": "xxxxxxxx",
+            "displayName": "xxxxxxxx",
+            "active": true,
+            "timeZone": "Europe/Warsaw",
+            "accountType": "xxxxxxxx"
+          },
+          "created": "2026-12-09T11:59:50.618+0100",
+          "updated": "2026-12-09T11:59:50.618+0100",
+          "jsdPublic": true
+        }
+      ],
+      "self": "xxxxxxxx",
+      "maxResults": 3,
+      "total": 3,
+      "startAt": 0
+    },
+    "reporter": {
+      "self": "xxxxxxxx",
+      "accountId": "xxxxxxxx",
+      "emailAddress": "xxxxxxxx",
+      "avatarUrls": "xxxxxxxx",
+      "displayName": "xxxxxxxx",
+      "active": true,
+      "timeZone": "Europe/Warsaw",
+      "accountType": "xxxxxxxx"
+    },
+    "assignee": {
+      "self": "xxxxxxxx",
+      "accountId": "xxxxxxxx",
+      "emailAddress": "xxxxxxxx",
+      "avatarUrls": "xxxxxxxx",
+      "displayName": "xxxxxxxx",
+      "active": true,
+      "timeZone": "Europe/Warsaw",
+      "accountType": "xxxxxxxx"
+    },
+    "fixVersions": [],
+    "priority": {
+      "self": "xxxxxxxx",
+      "iconUrl": "xxxxx://xxxxxxxxx.xxxxxxxxx.xxx/xxxx/xxx/0/xxxxxxxxx_xxxxxx/xxxx/xxxx/xxxxxxxx/xxxxxx/00000?xxxx=xxxxxx",
+      "name": "xxxxxx",
+      "id": "00000"
+    },
+    "updated": "2026-12-15T19:25:46.696+0100",
+    "status": {
+      "self": "xxxxxxxx",
+      "description": "xxxx xxx xxxx-xxxxxxxxx xx xxxx xxxxxxx xxxxxxxxxx xxxxxx xxxxxxxx xxxxxx",
+      "iconUrl": "xxxxx://xxxxxxxxx.xxxxxxxxx.xxx/xxxxxx/xxxxx/xxxxxx_xxxxxxx.xxx",
+      "name": "xxxx",
+      "id": "00000",
+      "statusCategory": {
+        "self": "xxxxxxxx",
+        "id": 0,
+        "key": "done",
+        "colorName": "green",
+        "name": "xxxx"
+      }
+    }
+  }
+}

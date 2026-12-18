@@ -1,0 +1,7 @@
+src
+plugin.js
+plugin.json
+dist
+probes
+test
+:(exclude)test/fixtures

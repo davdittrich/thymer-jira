@@ -1,0 +1,10 @@
+{
+  "id": "davdittrich.jira",
+  "name": "Jira",
+  "author": "davdittrich",
+  "version": "0.1.0",
+  "type": "global",
+  "description": "Read-only Jira Cloud links, JQL import, and one-way sync for Thymer.",
+  "homepage": "https://github.com/davdittrich/thymer-jira",
+  "files": { "config": "plugin.json", "js": "dist/plugin.js" }
+}

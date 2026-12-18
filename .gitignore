@@ -1,0 +1,31 @@
+node_modules/
+.worktrees/
+tasks/
+.env
+probes/reports/
+
+# agent-harness state (Qwen Code sessions, its worktrees) — never commit
+.qwen/
+
+# keep new root-level .md files local (review-tool reports, drafts); the already-tracked
+# AGENTS.md, CLAUDE.md and README.md are unaffected by ignore rules
+/*.md
+!/README.md
+!/GLOSSARY.md
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*
+
+# hook copies left by installers
+.beads/hooks/*.backup
+
+# Local agent tooling, never published
+.agents/
+.beads/
+.claude/
+.codex/
+.cursor/
