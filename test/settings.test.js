@@ -84,6 +84,7 @@ const inputByLabel = (/** @type {any} */ root, /** @type {string} */ label) => f
  */
 async function openPanel(opts = {}) {
   /** @type {string[]} */ const statuses = [];
+  /** The messages marked as no problem, for the status bar icon. @type {string[]} */ const oks = [];
   const session = { issueCache: new Map([["AB-1", { key: "AB-1", fields: { summary: "s" } }]]), notFound: (() => { const n = expiring(NOT_FOUND_TTL_MS); n.set("UTF-8", true); return n; })(), lastIssue: null, timeZone: /** @type {any} */ ("UTC"), authHalt: false, localCooldownUntil: 0, running: false };
   const owner = {
     cfg: () => opts.cfg ?? { site: SITE_A, template: "%key% %summary%", level: "minimal", targets: [] },
@@ -93,11 +94,11 @@ async function openPanel(opts = {}) {
     openNote: opts.openNote ?? (() => null),
     noteName: opts.noteName ?? ((/** @type {string} */ g) => `Note ${g}`),
     describe: (/** @type {any} */ e) => `Jira: ${String(e?.message ?? e)}`,
-    setStatus: (/** @type {string} */ t) => statuses.push(t),
+    setStatus: (/** @type {string} */ t, /** @type {string | undefined} */ tone) => { statuses.push(t); if (tone === "ok") oks.push(t); },
   };
   const root = new FakeEl("div");
   await openSettings(owner, /** @type {any} */ ({ getElement: () => root, setTitle: () => {} }), /** @type {any} */ (session));
-  return { root, session, statuses };
+  return { root, session, statuses, oks };
 }
 
 /** Types into a field and fires its input handler. @param {any} el @param {string} v */
@@ -121,6 +122,23 @@ test("a clicked Save and Test connection actually reach their handlers (u47)", a
   button(b.root, "Test connection").onclick();
   await flush();
   assert.ok(b.statuses.includes("Connected as Dee."), `expected the connected line, got ${JSON.stringify(b.statuses)}`);
+});
+
+test("a success message is marked ok for the status bar, an error is not (statusbar)", async () => {
+  clearAuth();
+  const a = await openPanel();
+  type(inputByLabel(a.root, "API token"), "t1");
+  button(a.root, "Test connection").onclick();
+  await flush();
+  button(a.root, "Save").onclick();
+  await flush();
+  assert.deepEqual(a.oks, ["Connected as Dee.", "Settings saved."]);
+  clearAuth();
+  const b = await openPanel();
+  button(b.root, "Test connection").onclick(); // no token typed
+  await flush();
+  assert.deepEqual(b.statuses, ["Enter the site and a token first."]);
+  assert.deepEqual(b.oks, []);
 });
 
 // ---------------------------------------------------------------- map: one identity rule

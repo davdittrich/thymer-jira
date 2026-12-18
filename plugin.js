@@ -6,7 +6,7 @@
 // client). The paste journey is src/paste.js, the conversion is the pure issue.linkify and a round
 // is src/refresh.js; this file only decides when one runs.
 
-import { DEFAULT_FIELDS, LEVELS, QUERY_LEVELS, browseUrl, isIssueKey, linkTitle, makeTarget, normalizeSite, redact, resolveLevel, resultSegments, stale } from "./src/issue.js";
+import { DEFAULT_FIELDS, LEVELS, QUERY_LEVELS, levelFromWord, browseUrl, isIssueKey, linkTitle, makeTarget, normalizeSite, redact, resolveLevel, resultSegments, showsCard, stale } from "./src/issue.js";
 import { CLEARED_MSG, identityChanged, readAuth, writeAuth, clearAuth, replaceAuth } from "./src/device.js";
 import { JiraError, connect, cooldownMs, isCancelled } from "./src/jira.js";
 import { openSettings } from "./src/settings.js";
@@ -19,6 +19,11 @@ import { blockedBy, coolDown, gatesOpen, refresh, upsertNow } from "./src/refres
 const PASTE_DEBOUNCE_MS = 1500;
 
 const PANEL_ID = "jira-settings";
+
+/** A message shows in full this long, then the status bar item shrinks to its icon: the full text stays in the tooltip, and the bar keeps its room for other plugins. */
+const FLASH_MS = 8000;
+/** The icon of a problem; a message that is no problem shows the ticket icon. It stays until the next message. */
+const WARN_ICON = "alert-triangle";
 
 /** @typedef {"minimal" | "extended" | "complete"} Level */
 /** The `id` is a random string made when the target is added, so a watermark survives harmless edits (design File 8). */
@@ -123,6 +128,7 @@ export class Plugin extends AppPlugin {
    * @type {import("./src/jira.js").Pace}
    */ pace = { at: -Infinity, tail: /** @type {Promise<unknown>} */ (Promise.resolve()) };
   /** @type {PluginStatusBarItem | null} */ bar = null;
+  /** The one pending shrink of the bar's label; a newer message restarts it, onUnload clears it. @type {ReturnType<typeof setTimeout> | undefined} */ flashTimer;
   /** Set by onUnload, so a store that finishes opening after the unload removes its handlers at once instead of leaking them (thymer-jira-dcy). */
   unloaded = false;
   /** @type {Array<() => void>} */ cleanup = [];
@@ -136,8 +142,11 @@ export class Plugin extends AppPlugin {
     const mismatch = this.siteMismatch(); // only the load-time cloudId clear below reads it; every gate recomputes live (thymer-jira-60w)
     if (mismatch && auth) try { writeAuth({ site: auth.site, token: auth.token }); } catch { /* storage refused: the gate still sees the mismatch, and the plugin must load (frm) */ } // the stale cloudId is cleared; the token stays until settings says otherwise
 
-    this.bar = this.ui.addStatusBarItem({ label: this.initialStatus(), icon: "ticket", tooltip: "Jira", onClick: () => this.dispatch(this.openSettings()) });
+    this.bar = this.ui.addStatusBarItem({ label: "", icon: "ticket", tooltip: "Jira", onClick: () => this.dispatch(this.openSettings()) });
     this.cleanup.push(() => this.bar?.remove());
+    this.cleanup.push(() => clearTimeout(this.flashTimer));
+    const idle = this.initialStatus();
+    this.setStatus(idle.text, idle.ok ? "ok" : "problem"); // icon, tooltip and flash apply from load
     this.ui.registerCustomPanelType(PANEL_ID, (panel) => { this.dispatch(openSettings(this.owner(), panel, this.session)); });
 
     this.dispatch(this.initStore());
@@ -196,7 +205,7 @@ export class Plugin extends AppPlugin {
       ["Jira: Settings", "settings", () => this.dispatch(this.openSettings())],
       ["Jira: Peek ticket", "eye", () => this.dispatch(this.peekTicket())],
       ["Jira: Embed ticket…", "layout-cards", () => this.dispatch(this.openEmbedDropdown())],
-      ["Jira: Clear token", "trash", () => { clearAuth(); this.setStatus(CLEARED_MSG); }],
+      ["Jira: Clear token", "trash", () => { clearAuth(); this.setStatus(CLEARED_MSG, "ok"); }],
     ];
     for (const [label, icon, fn] of commands) {
       const cmd = this.ui.addCommandPaletteCommand({ label, icon, onSelected: fn });
@@ -223,15 +232,29 @@ export class Plugin extends AppPlugin {
    */
   siteMismatch() { return siteMismatchOf(readAuth(), this.cfg.site); }
 
-  /** @returns {string} the idle line before any refresh ran */
+  /** @returns {{ text: string, ok: boolean }} the idle line before any refresh ran; only "ready" is no problem */
   initialStatus() {
-    if (this.siteMismatch()) return "Jira: the stored token belongs to a different site — open settings.";
-    return readAuth()?.token ? "Jira: ready" : "Jira: needs token — open settings.";
+    if (this.siteMismatch()) return { text: "Jira: the stored token belongs to a different site — open settings.", ok: false };
+    return readAuth()?.token ? { text: "Jira: ready", ok: true } : { text: "Jira: needs token — open settings.", ok: false };
   }
 
-  /** @param {string} text */
-  setStatus(text) {
-    this.bar?.setLabel(redact(text, readAuth()?.token));
+  /**
+   * The one writer of the status bar item. The message shows in full for FLASH_MS, then only the icon
+   * stays; the full redacted text is the tooltip. The caller names the tone — the text is never parsed.
+   * "keep" shows the label only: a standing warning keeps its icon and its reason.
+   * @param {string} text @param {import("./src/device.js").StatusTone} [tone]
+   */
+  setStatus(text, tone = "problem") {
+    const bar = this.bar;
+    if (!bar) return;
+    const safe = redact(text, readAuth()?.token);
+    if (tone !== "keep") {
+      bar.setTooltip(safe);
+      bar.setIcon(tone === "ok" ? "ticket" : WARN_ICON);
+    }
+    bar.setLabel(safe);
+    clearTimeout(this.flashTimer);
+    this.flashTimer = setTimeout(() => { if (!this.unloaded) this.bar?.setLabel(""); }, FLASH_MS);
   }
 
   /** One owner for every fire-and-forget dispatch: a rejection becomes a status line, never an unhandled promise (thymer-jira-nai). @param {Promise<unknown>} p */
@@ -289,16 +312,16 @@ export class Plugin extends AppPlugin {
     const note = this.ui.getActivePanel()?.getActiveRecord()?.guid;
     const edit = this.lastEdit;
     const segs = edit && note && edit.record === note ? await store.lines.readSegments(edit.line) : null; // a null read: the line is gone or not a text line
-    if (!edit || !segs) return this.setStatus("Jira: type in the note first, then run Embed ticket again.");
+    if (!edit || !segs) return this.setStatus("Jira: type in the note first, then run Embed ticket again.", "keep");
     const anchor = this.ui.getActivePanel()?.getElement();
-    if (!anchor) return this.setStatus("Jira: no open note to attach the ticket list to.");
+    if (!anchor) return this.setStatus("Jira: no open note to attach the ticket list to.", "keep");
     /** @type {{ fill: string } | { after: string }} */
     const place = segs.every((s) => s.type === "text" && !String(s.text ?? "").trim()) ? { fill: edit.line } : { after: edit.line };
 
     const here = await this.keyOfActiveNote({ withRegion: false });
     /** @type {string[]} */ const keys = "key" in here ? [here.key] : [];
     for (const r of await store.tickets.rows()) if (!keys.includes(r.key)) keys.push(r.key);
-    if (!keys.length) return this.setStatus("Jira: no ticket is known yet — paste a Jira link or key into a note first.");
+    if (!keys.length) return this.setStatus("Jira: no ticket is known yet — paste a Jira link or key into a note first.", "keep");
     const options = keys.map((key) => {
       const name = recordName(this.data, store.tickets.guidOf(key) ?? "");
       return { label: name && name !== key ? `${key} ${name}` : key, onSelected: () => { this.closeDropdown(); this.dispatch(this.embedTicket(key, place)); } };
@@ -314,26 +337,29 @@ export class Plugin extends AppPlugin {
 
   /**
    * The line command !jira KEY [minimal|extended|complete] (kvl7.18): KEY alone embeds at the default
-   * level, KEY and a level pin that level. Any other shape gives one status line and no write; the
-   * embed itself is embedTicket, which owns every gate. @param {string} args @param {string} lineGuid
+   * level, KEY and a level (or any prefix of it, such as e) pin that level. Any other shape gives one
+   * status line and no write; the embed itself is embedTicket, which owns every gate.
+   * @param {string} args @param {string} lineGuid
    */
   async jiraCommand(args, lineGuid) {
     const [key, level, ...extra] = args.split(/\s+/).filter(Boolean);
-    if (!isIssueKey(key) || extra.length || (level !== undefined && !LEVELS.includes(level))) return this.setStatus("Jira: use !jira KEY [minimal|extended|complete]");
-    return this.embedTicket(key, { fill: lineGuid }, /** @type {Level | undefined} */ (level));
+    const full = levelFromWord(level);
+    if (!isIssueKey(key) || extra.length || (level !== undefined && !full)) return this.setStatus("Jira: use !jira KEY [minimal|extended|complete] (or m, e, c)", "keep");
+    return this.embedTicket(key, { fill: lineGuid }, /** @type {Level | undefined} */ (full));
   }
 
   /**
    * The argument parser of the query line command !jira-jql (kvl7.24): a first word
-   * that is a query level is the level, the rest is the JQL; a trailing word is always JQL. Null when no JQL remains.
+   * that is a query level or a prefix of one (e, c, m, d) is the level, the rest is the JQL; a
+   * trailing word is always JQL. Null when no JQL remains.
    * @param {string} args @returns {{ level: QueryLevel, jql: string } | null}
    */
   parseQueryArgs(args) {
     const text = args.trim();
     const first = text.split(/\s+/, 1)[0];
-    const isLevel = QUERY_LEVELS.includes(first);
-    const jql = isLevel ? text.slice(first.length).trim() : text;
-    return jql ? { level: /** @type {QueryLevel} */ (isLevel ? first : "default"), jql } : null;
+    const level = levelFromWord(first, QUERY_LEVELS);
+    const jql = level ? text.slice(first.length).trim() : text;
+    return jql ? { level: /** @type {QueryLevel} */ (level ?? "default"), jql } : null;
   }
 
   /**
@@ -345,9 +371,9 @@ export class Plugin extends AppPlugin {
     const store = this.store;
     if (!store) return this.setStatus("Jira: not ready yet — try again in a moment.");
     const note = line.record?.guid;
-    if (!note || !(await store.lines.eligibleForPaste(line.guid))) return this.setStatus("Jira: this line belongs to the plugin; type in a line of your own.");
+    if (!note || !(await store.lines.eligibleForPaste(line.guid))) return this.setStatus("Jira: this line belongs to the plugin; type in a line of your own.", "keep");
     const query = this.parseQueryArgs(args);
-    if (!query) return this.setStatus("Jira: use !jira-jql [level] <JQL>");
+    if (!query) return this.setStatus("Jira: use !jira-jql [level] <JQL>", "keep");
     const seen = await store.lines.readSegments(line.guid);
     const code = `jira-jql ${args}`;
     if (!seen || !(await store.lines.replaceSegments(line.guid, [{ type: "code", text: code }], seen))) return this.setStatus("Jira: the line changed meanwhile; run the command again.");
@@ -377,7 +403,7 @@ export class Plugin extends AppPlugin {
       this.setStatus("Jira: the query could not be saved.");
       return false;
     }
-    if (at >= 0) this.setStatus("Jira: this note's query was replaced.");
+    if (at >= 0) this.setStatus("Jira: this note's query was replaced.", "ok");
     return true;
   }
 
@@ -413,12 +439,14 @@ export class Plugin extends AppPlugin {
   async embedTicket(key, place, level) {
     const store = this.store;
     if (!store) return this.setStatus("Jira: not ready yet — try again in a moment.");
+    // `level` is the pin, set only when the user asked for one; levelUsed is the pin or the default and decides the fetch and the card.
+    const levelUsed = level ?? resolveLevel({ level: "default" }, this.cfg);
     // Step 1: every gate before any write, also when the record exists.
-    if (!isIssueKey(key)) return this.setStatus(`Jira: ${key} is not an issue key.`);
+    if (!isIssueKey(key)) return this.setStatus(`Jira: ${key} is not an issue key.`, "keep");
     const site = normalizeSite(this.cfg.site);
     if (!site) return this.setStatus("Jira: set the Jira site in settings first."); // linkify's twin: an empty site writes https:///browse/KEY
     const at = "fill" in place ? place.fill : place.after;
-    if (!(await store.lines.eligibleForPaste(at))) return this.setStatus("Jira: this line belongs to the plugin; type in a line of your own.");
+    if (!(await store.lines.eligibleForPaste(at))) return this.setStatus("Jira: this line belongs to the plugin; type in a line of your own.", "keep");
 
     /** @type {{ lineGuid: string, handle: any, guid: string } | null} */ let made = null;
     let held = false;
@@ -428,7 +456,7 @@ export class Plugin extends AppPlugin {
       const row = guid ? (await store.tickets.rows()).find((r) => r.key === key) : undefined;
       const needTitle = !this.session.issueCache.get(key)?.fields; // linkTitle is the only title rule: no cached issue, no title (kvl7.42)
       if (!guid || needTitle || (level && stale(row, level, this.cfg.fields))) {
-        if (this.session.running) return this.setStatus("Jira: a refresh is already running.");
+        if (this.session.running) return this.setStatus("Jira: a refresh is already running.", "keep");
         const auth = readAuth();
         if (!auth || !gatesOpen({ now: Date.now(), hasToken: Boolean(auth.token), siteMismatch: this.siteMismatch(), authHalt: this.session.authHalt, localCooldownUntil: this.session.localCooldownUntil })) return this.setStatus("Jira: cannot reach Jira now — check the token and the site in Jira settings.");
         this.session.running = true;
@@ -436,7 +464,7 @@ export class Plugin extends AppPlugin {
         const stillCurrent = () => readAuth()?.token === auth.token;
         const jira = await this.owner().buildJira({ site: auth.site, token: auth.token, cloudId: auth.cloudId, cancelled: this.cancelSignal(auth) });
         rememberCloudId(auth, jira);
-        const res = /** @type {any} */ (await upsertNow({ jira, store, config: this.cfg, session: this.session, now: Date.now }, [key], level ?? resolveLevel({ level: "default" }, this.cfg)));
+        const res = /** @type {any} */ (await upsertNow({ jira, store, config: this.cfg, session: this.session, now: Date.now }, [key], levelUsed));
         if (!(res.fetched instanceof Map)) { // a round-ending failure: its outcome carries the errors
           const last = res.errors?.length ? res.errors[res.errors.length - 1] : null;
           if (res.halted === "auth" && stillCurrent()) this.session.authHalt = true;
@@ -464,9 +492,11 @@ export class Plugin extends AppPlugin {
     } finally {
       if (held) this.session.running = false;
     }
-    // Steps 4 and 5.
-    if (store.embeds.ok()) await store.embeds.ensure(made.lineGuid, made.guid, undefined, made.handle ?? undefined);
-    else this.setStatus("Jira: embeds are off on this device; link written.");
+    // Steps 4 and 5: minimal shows the link line only, so no card and no "embeds are off" notice. A filled line may already hold a card; a new line has no children, so only a fill needs the removal.
+    if (showsCard(levelUsed)) {
+      if (store.embeds.ok()) await store.embeds.ensure(made.lineGuid, made.guid, undefined, made.handle ?? undefined);
+      else this.setStatus("Jira: embeds are off on this device; link written.");
+    } else if ("fill" in place) await store.embeds.ensure(made.lineGuid, null);
     const note = this.ui.getActivePanel()?.getActiveRecord()?.guid ?? this.lastEdit?.record;
     if (note) this.lastEdit = { line: made.lineGuid, record: note };
   }
@@ -520,7 +550,7 @@ export class Plugin extends AppPlugin {
     const round = manual ? null : await store.state.getRound();
     const blocked = blockedBy({ now: Date.now(), round, running: this.session.running, authHalt: this.session.authHalt, hasToken: Boolean(auth?.token), siteMismatch: this.siteMismatch(), localCooldownUntil: this.session.localCooldownUntil });
     if (blocked) {
-      if (manual) this.setStatus(this.blockedLine(blocked)); // a refresh the user asked for never ends in silence (e2d)
+      if (manual) this.setStatus(this.blockedLine(blocked), blocked === "running" ? "keep" : "problem"); // nothing failed while a round runs: the icon stays; // a refresh the user asked for never ends in silence (e2d)
       return;
     }
     if (!auth) return; // blockedBy() already rejected the no-token case; this narrows the type
@@ -530,7 +560,7 @@ export class Plugin extends AppPlugin {
     // new instances can never write at once (F-d359c20615 / F-ffcc3f16a2).
     const stillCurrent = () => readAuth()?.token === auth.token; // the verdict of a stale token must not move the session (F-21579abc7f)
     try {
-      this.setStatus("Jira: refreshing…"); // a long round shows it is running (e2d)
+      this.setStatus("Jira: refreshing…", "keep"); // a long round shows it is running (e2d); only the outcome says whether Jira is healthy
       const jira = await this.owner().buildJira({ site: auth.site, token: auth.token, cloudId: auth.cloudId, cancelled: this.cancelSignal(auth) });
       rememberCloudId(auth, jira);
       const reconciled = await store.state.getReconciled();
@@ -538,7 +568,7 @@ export class Plugin extends AppPlugin {
       const res = await refresh({ jira, store, config: this.cfg, session: this.session, now: Date.now, reconcile: Boolean(reconciled && nowMs - reconciled >= 86_400_000) });
       if (res.halted === "auth" && stillCurrent()) this.session.authHalt = true; // no more calls until a new token passes
       const last = res.errors?.length ? res.errors[res.errors.length - 1] : null;
-      if (!isCancelled(last)) this.setStatus(last ? describe(last) : `Jira: refreshed at ${new Date(nowMs).toLocaleTimeString()}`); // a cleared token keeps its CLEARED_MSG line (F-d359c20615)
+      if (!isCancelled(last)) this.setStatus(last ? describe(last) : `Jira: refreshed at ${new Date(nowMs).toLocaleTimeString()}`, last ? "problem" : "ok"); // a cleared token keeps its CLEARED_MSG line (F-d359c20615)
     } catch (e) {
       if (e instanceof JiraError && e.kind === "auth") {
         if (stillCurrent()) this.session.authHalt = true; // a late 401 from an old token must not halt the new one that passed (F-21579abc7f)
@@ -559,7 +589,7 @@ export class Plugin extends AppPlugin {
       case "auth-halt": return "Jira: token rejected — open Jira settings and enter a new token.";
       case "cooldown": return `Jira: paused after a gateway error until ${new Date(this.session.localCooldownUntil).toLocaleTimeString()}.`;
       case "running": return "Jira: a refresh is already running.";
-      default: return this.initialStatus(); // no token or a site mismatch; "recent" never blocks a manual run
+      default: return this.initialStatus().text; // no token or a site mismatch; "recent" never blocks a manual run
     }
   }
 
@@ -601,7 +631,7 @@ export class Plugin extends AppPlugin {
       cfg: () => this.cfg,
       session: this.session,
       connect: async (/** @type {{ site: string, token: string, cloudId?: string }} */ a) => { const c = await connect({ site: a.site, token: a.token, cloudId: a.cloudId, pace: this.pace, cancelled: this.cancelSignal(a) }); rememberCloudId(a, c); return c; }, // fetch defaults to globalThis.fetch inside jira.js (thymer-jira-rv0)
-      setStatus: (/** @type {string} */ text) => this.setStatus(text),
+      setStatus: (/** @type {string} */ text) => this.setStatus(text), // paste messages are all problems or hints of their own: no tone
       describe,
       schedule: (/** @type {string} */ lineGuid, /** @type {number} */ restarts) => {
         // A pending timer (a newer keystroke) re-runs the paste anyway; overwriting it would orphan it past onUnload.
@@ -623,7 +653,7 @@ export class Plugin extends AppPlugin {
       openNote: () => this.settingsNote,
       noteName: (/** @type {string} */ guid) => recordName(this.data, guid),
       describe,
-      setStatus: (/** @type {string} */ text) => this.setStatus(text),
+      setStatus: (/** @type {string} */ text, /** @type {import("./src/device.js").StatusTone | undefined} */ tone) => this.setStatus(text, tone),
     };
   }
 

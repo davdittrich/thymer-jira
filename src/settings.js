@@ -24,7 +24,7 @@ import { CLEARED_MSG, identityChanged, readAuth, writeAuth, clearAuth, clearCoun
  * @property {() => string | null} openNote the guid of the note that was open before this panel was created, or null
  * @property {(guid: string) => string} noteName the note's name, or "" when it is gone
  * @property {(e: unknown) => string} describe one status-bar line per error
- * @property {(text: string) => void} setStatus writes the status bar
+ * @property {(text: string, tone?: import("./device.js").StatusTone) => void} setStatus writes the status bar; the tone says what the message means for the icon
  */
 
 /** @typedef {{ type?: string, value?: string, textContent?: string, placeholder?: string, style?: string, role?: string, ariaLabel?: string, autocomplete?: string, hidden?: boolean, selected?: boolean, onclick?: () => void }} Props */
@@ -184,8 +184,8 @@ export async function openSettings(owner, panel, session) {
   drawRows();
 
   const status = h("p", { role: "status", style: "margin:8px 0" }); // a live region: Test connection and Save results reach screen readers (F-9a2b1beb9f)
-  /** @param {string} text */
-  const say = (text) => { status.textContent = text; owner.setStatus(text); };
+  /** @param {string} text @param {import("./device.js").StatusTone} [tone] "ok": a success message, for the status bar icon */
+  const say = (text, tone) => { status.textContent = text; owner.setStatus(text, tone); };
   const drawPreview = () => {
     preview.textContent = session.lastIssue ? render(templateInput.value, session.lastIssue) : "(a preview appears here once a ticket has been synced)";
   };
@@ -228,7 +228,7 @@ export async function openSettings(owner, panel, session) {
       resetIdentity(session, stored, site, tok, jira.cloudId); // the one rule lives in identityChanged (thymer-jira-map / F-50ce7056c2)
       session.authHalt = false; // a pass clears the halt on this device
       showStored();
-      say(`Connected as ${me?.displayName || me?.accountId || "unknown account"}.`);
+      say(`Connected as ${me?.displayName || me?.accountId || "unknown account"}.`, "ok");
     } catch (e) {
       if (e instanceof JiraError && e.kind === "cloud-id") say("Could not find the cloud ID automatically — paste it into the Cloud ID field, then test again.");
       else say(owner.describe(e));
@@ -241,7 +241,7 @@ export async function openSettings(owner, panel, session) {
       clearAuth();
       tokenInput.value = "";
       showStored();
-      say(CLEARED_MSG);
+      say(CLEARED_MSG, "ok");
     },
   }));
 
@@ -301,7 +301,7 @@ export async function openSettings(owner, panel, session) {
     if (newToken) session.authHalt = false;
     const unk = unknownTokens(templateInput.value);
     const warnings = [...(unk.length ? [`${unk.join(", ")} is not a known token and renders as itself.`] : []), ...fieldWarnings];
-    say(warnings.length ? `Saved. Warning: ${warnings.join(" ")}` : "Settings saved.");
+    say(warnings.length ? `Saved. Warning: ${warnings.join(" ")}` : "Settings saved.", warnings.length ? "problem" : "ok");
     tokenInput.value = ""; // an empty field means "unchanged" from here on
   });
 

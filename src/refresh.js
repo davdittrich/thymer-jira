@@ -6,7 +6,7 @@
 // A round writes ticket records and result notes only: never a user collection. Pure of SDK and DOM.
 
 import { COOLDOWN_FLOOR_MS, JiraError, cooldownMs } from "./jira.js";
-import { LEVELS, NOT_FOUND, browseUrl, parseJiraTime, fieldsFor, fieldsMd, formatComments, formatJqlTime, highestLevel, levelFields, linkTitle, normalizeSite, plan, resolveLevel, stale, toMarkdown, withUpdatedFilter } from "./issue.js";
+import { LEVELS, NOT_FOUND, browseUrl, parseJiraTime, fieldsFor, fieldsMd, formatComments, formatJqlTime, highestLevel, levelFields, linkTitle, normalizeSite, plan, resolveLevel, showsCard, stale, toMarkdown, withUpdatedFilter } from "./issue.js";
 
 const ROUND_MS = 600_000; // the shared round is 10 minutes old before another may run
 const OVERLAP_MS = 120_000; // watermarks reach 2 minutes back so clock skew cannot drop an update
@@ -604,7 +604,7 @@ async function writeResults(round, members) {
         const ks = bare.filter((k) => (members.levelOf.get(k) ?? members.floorOf(k)) === level);
         if (ks.length) await upsertKeys(round, ks, level);
       }
-      const entries = keys.map((key) => ({ key, url: browseUrl(site, key), title: titleOf(key), recordGuid: store.tickets.guidOf(key) ?? undefined }));
+      const entries = keys.map((key) => ({ key, url: browseUrl(site, key), title: titleOf(key), recordGuid: showsCard(t.level) ? store.tickets.guidOf(key) ?? undefined : null })); // null at minimal: the line shows no card, and an old one goes
       const wrote = await store.results.write(t.note, entries);
       if (wrote.gone) errors.push(new Error(`target "${t.id}": its note no longer exists`)); // an empty region: its keys protect nothing (F3)
       else {

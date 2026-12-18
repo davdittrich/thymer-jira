@@ -850,11 +850,21 @@ test("a round whose only change is a result line reports written 1 (kvl7.26)", a
   assert.equal(res.written, 1);
 });
 
-test("a round passes the ticket guid of each upserted key into the region entries (kvl7.10)", async () => {
+test("a round passes the ticket guid of each upserted key into the region entries of a target above minimal", async () => {
   const store = fakeStore({ notes: { n1: [] } });
-  await round(jiraOver({ "project = PROJ": ["A-1", "B-2"] }, { "A-1": mkIssue("A-1"), "B-2": mkIssue("B-2") }), store, [target1]);
+  await round(jiraOver({ "project = PROJ": ["A-1", "B-2"] }, { "A-1": mkIssue("A-1"), "B-2": mkIssue("B-2") }), store, [{ ...target1, level: "extended" }]);
   const [call] = store.resultEntries;
   assert.deepEqual(call.entries.map((e) => [e.key, e.recordGuid]), [["A-1", "g-A-1"], ["B-2", "g-B-2"]]);
+});
+
+test("a target at minimal, pinned or by the config default, passes a null record guid: its lines show no card", async () => {
+  for (const [target, over] of [[target1, {}], [{ ...target1, level: "default" }, { level: "minimal" }]]) {
+    const store = fakeStore({ notes: { n1: [] } });
+    await round(jiraOver({ "project = PROJ": ["A-1", "B-2"] }, { "A-1": mkIssue("A-1"), "B-2": mkIssue("B-2") }), store, [target], { config: over });
+    const [call] = store.resultEntries;
+    assert.deepEqual(call.entries.map((e) => [e.key, e.recordGuid]), [["A-1", null], ["B-2", null]], JSON.stringify(target));
+    assert.ok(store.tickets.guidOf("A-1"), "the hidden ticket record is still written");
+  }
 });
 
 test("a throwing region write is recorded without ending the round; other targets and links still refresh (P3)", async () => {

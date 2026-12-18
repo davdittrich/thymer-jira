@@ -13,7 +13,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { HOST_GUID, WS_GUID, connect, probeEnv, recordRow, requireThymerIds, restore, revision, snapshot } from "./page.mjs";
+import { HOST_GUID, WS_GUID, connect, probeEnv, harnessBundle, recordRow, requireThymerIds, restore, revision, snapshot } from "./page.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { values: args } = parseArgs({ options: { platform: { type: "string" }, port: { type: "string" }, only: { type: "string" }, record: { type: "boolean" }, wsguid: { type: "string" }, "host-guid": { type: "string" } } });
@@ -86,7 +86,7 @@ const resetFetches = () => ev("window.__cujFetches = []");
 const fetchCount = () => ev("(window.__cujFetches || []).length");
 
 const PROBE_SRC = fs.readFileSync(path.join(ROOT, "probes", "cuj-probe.js"), "utf8");
-const BUNDLE_SRC = fs.readFileSync(path.join(ROOT, "dist", "plugin.js"), "utf8") + "\n;" + PROBE_SRC + "\n//# sourceURL=thymer-jira-cuj.js";
+const BUNDLE_SRC = harnessBundle(fs.readFileSync(path.join(ROOT, "dist", "plugin.js"), "utf8")) + "\n;" + PROBE_SRC + "\n//# sourceURL=thymer-jira-cuj.js";
 const PLUGIN_JSON = JSON.parse(fs.readFileSync(path.join(ROOT, "plugin.json"), "utf8"));
 
 /**
@@ -161,6 +161,10 @@ async function cuj(name, fn) {
 }
 
 const run = async () => {
+  // The installed plugin would claim the !jira lines the journeys type, so the run needs it switched off here.
+  if ((await ev('globalThis[Symbol.for("thymer.lineCommands")]?.commands.has("jira") === true')) === true) {
+    throw new Error("the installed Jira plugin is running in this window and claims !jira lines: turn it off in the Plugins panel, reload, and run again");
+  }
   await ev("window.__cujPreexisting = undefined"); // count fresh: only collections that exist before this run's first push are pre-existing (jhk.4)
   await installFetchCounter();
 
@@ -213,7 +217,7 @@ const run = async () => {
 
   if (!only || only.includes("CUJ3")) await cuj("CUJ3", async (check) => {
     if (!scratch) throw new Error("run CUJ2 first");
-    await pushBundle({ targets: [{ id: "cuj-t1", jql: `key = ${KEY}`, collection: scratch.col, level: "minimal" }] });
+    await pushBundle({ targets: [{ id: "cuj-t1", jql: `key = ${KEY}`, note: scratch.plain, level: "minimal" }] });
     await resetFetches();
     await callProbe("navigate", { itemGuid: lineGuid });
     const round = await waitFor(`(() => window.__cuj.jiraState().then((s) => (s.round ? s : null)))()`, 25_000);
@@ -221,9 +225,8 @@ const run = async () => {
     // The watermark lands in step 5, after the writes — poll for it instead of reading the early snapshot.
     const wm = await waitFor(`(() => window.__cuj.jiraState().then((s) => (s.round && s.watermarks?.["cuj-t1"]?.wm ? s : null)))()`, 25_000);
     check("the target watermark was stored with its fingerprint", Boolean(wm?.watermarks?.["cuj-t1"]?.fp), JSON.stringify(wm?.watermarks ?? {}));
-    const recs = await callProbe("collectionRecords", scratch.col);
-    const row = (recs ?? []).find((r) => r.props.Key === KEY);
-    check("one record per ticket appeared with Key and Status", Boolean(row?.props["Jira hash"]), row ? `status ${row.props.Status}` : "no record");
+    const row = await callProbe("ticketRecord", KEY);
+    check("one ticket record appeared in the hidden tickets collection with its stamp", Boolean(row?.hash), row ? "" : "no record");
     const afterFirst = await fetchCount();
     await callProbe("navigate", { itemGuid: lineGuid });
     await sleep(4000);
@@ -240,22 +243,21 @@ const run = async () => {
     await callProbe("navigate", { itemGuid: lineGuid });
     const after = await waitFor(`(() => window.__cuj.jiraState().then((s) => (s.reconciled && s.reconciled > ${Math.floor(Date.now() / 1000)} * 1000 - 900_000 ? s : null)))()`, 25_000);
     check("the reconciled stamp advanced after the daily reconcile", Boolean(after && after.reconciled > (before.reconciled ?? 0)), `reconciled ${before.reconciled} -> ${after?.reconciled}`);
-    const recs = await callProbe("collectionRecords", scratch.col);
-    check("the still-matching ticket stayed unflagged", (recs ?? []).some((r) => r.props.Key === KEY) && (recs ?? []).every((r) => r.props["Jira state"] !== "no longer in query"), "");
+    check("the still-matching ticket record stayed", Boolean(await callProbe("ticketRecord", KEY)), "");
   });
 
   if (!only || only.includes("CUJ5")) await cuj("CUJ5", async (check) => {
     if (!scratch) throw new Error("run CUJ3 first");
-    const rowExpr = `window.__cuj.collectionRecords(${JSON.stringify(scratch.col)}).then((rs) => (rs ?? []).find((r) => r.props.Key === ${JSON.stringify(KEY)} && r.props["Jira hash"]) ?? null)`;
-    const minimalHash = (await ev(rowExpr, { awaitPromise: true }))?.props["Jira hash"] ?? ""; // the complete round must replace it
-    await pushBundle({ targets: [{ id: "cuj-t1", jql: `key = ${KEY}`, collection: scratch.col, level: "complete" }] }); // the level change clears the watermark
+    const rowExpr = `window.__cuj.ticketRecord(${JSON.stringify(KEY)}).then((r) => (r && r.hash ? r : null))`;
+    const minimalHash = (await ev(rowExpr, { awaitPromise: true }))?.hash ?? ""; // the complete round must replace it
+    await pushBundle({ targets: [{ id: "cuj-t1", jql: `key = ${KEY}`, note: scratch.plain, level: "complete" }] }); // the level change clears the watermark
     await callProbe("rewind", { roundAgoMs: 700_000 });
     await callProbe("navigate", { itemGuid: lineGuid });
     const note = await waitFor(`(() => window.__cuj.ticketRecord(${JSON.stringify(KEY)}).then((n) => (n && n.texts.some((t) => /Jira comments \\(updated by the plugin\\)/.test(t)) ? n : null)))()`, 25_000);
     let diag = "";
     if (!note) {
       // On failure, dump what the live instance actually sees: marked ticket collections and their records, plus the status bar (round errors surface there).
-      diag = String(await ev(`(async () => { try { const cols = await window.__cujSelf.data.getAllCollections(); const seen = []; for (const c of cols) { if (c.getConfiguration()?.custom?.jira_tickets !== true) continue; const recs = await c.getAllRecords(); seen.push(c.getName() + "[" + c.getGuid().slice(0, 6) + "]:" + JSON.stringify(recs.map((r) => r.getName()))); } let status = null; for (const el of document.querySelectorAll("*")) { if (!el.children.length && (el.textContent || "").trim().startsWith("Jira:")) { status = el.textContent.trim(); break; } } return seen.join(" | ") + " || status: " + status; } catch (e) { return "diag failed: " + String((e && e.message) || e); } })()`, { awaitPromise: true }));
+      diag = String(await ev(`(async () => { try { const cols = await window.__cujSelf.data.getAllCollections(); const seen = []; for (const c of cols) { if (c.getConfiguration()?.custom?.jira_cuj_tickets !== true) continue; const recs = await c.getAllRecords(); seen.push(c.getName() + "[" + c.getGuid().slice(0, 6) + "]:" + JSON.stringify(recs.map((r) => r.getName()))); } let status = null; for (const el of document.querySelectorAll("*")) { if (!el.children.length && (el.textContent || "").trim().startsWith("Jira:")) { status = el.textContent.trim(); break; } } return seen.join(" | ") + " || status: " + status; } catch (e) { return "diag failed: " + String((e && e.message) || e); } })()`, { awaitPromise: true }));
     }
     check("the ticket record has a comments part in the hidden tickets collection", Boolean(note), note ? `${note.texts.length} lines` : `no comments part within 25 s; ${diag}`);
     if (note) {
@@ -266,28 +268,28 @@ const run = async () => {
       check("the comments carry author headers", hasHeads, hasHeads ? "" : JSON.stringify(note.texts.slice(0, 3)).slice(0, 200));
     }
     // The user's note goes on the imported record: only that record is ever rewritten (by7.25).
-    const row = await waitFor(`${rowExpr}.then((r) => (r && r.props["Jira hash"] !== ${JSON.stringify(minimalHash)} ? r : null))`, 25_000); // the hash is written last
+    const row = await waitFor(`${rowExpr}.then((r) => (r && r.hash !== ${JSON.stringify(minimalHash)} ? r : null))`, 25_000); // the hash is written last
     check("the imported record finished its complete round", Boolean(row), row ? "" : `no new Jira hash on ${KEY} within 25 s`);
     if (!row) return;
     const userNote = await callProbe("addLine", row.guid, "my own note above the plugin area"); // inserts as first child, above the marker
-    const seeded = await waitFor(`${rowExpr}.then((r) => (r && r.lineCount > ${row.lineCount} ? r : null))`, 10_000);
-    check("the note sits on the imported record above a plugin area", (seeded?.lineCount ?? 0) > 1, `${row.lineCount} -> ${seeded?.lineCount} lines`);
+    const seeded = await waitFor(`${rowExpr}.then((r) => (r && r.texts.length > ${row.texts.length} ? r : null))`, 10_000);
+    check("the note sits on the imported record above a plugin area", (seeded?.texts.length ?? 0) > 1, `${row.texts.length} -> ${seeded?.texts.length} lines`);
     if (!seeded) return;
     // jhk.18: an unchanged issue's hash matches, plan() would skip and no rewrite runs
-    check("the stored hash was cleared", (await callProbe("clearHash", scratch.col, KEY)) === true, "");
+    check("the stored hash was cleared", (await callProbe("clearTicketHash", KEY)) === true, "");
     await callProbe("rewind", { roundAgoMs: 700_000 });
     await callProbe("navigate", { itemGuid: lineGuid });
     const again = await waitFor(rowExpr, 25_000);
     check("a second complete round rewrote the record", Boolean(again), again ? "" : "Jira hash still empty after 25 s");
     const line = await callProbe("readLine", userNote);
     check("the user's own note above the marker survived the rewrite", Boolean(line && /my own note/.test(JSON.stringify(line.segments))), "");
-    check("the plugin area was replaced exactly once", again?.lineCount === seeded.lineCount, `${seeded.lineCount} -> ${again?.lineCount} lines`);
+    check("the plugin area was replaced exactly once", again?.texts.length === seeded.texts.length, `${seeded.texts.length} -> ${again?.texts.length} lines`);
   });
 
   if (!only || only.includes("CUJ6")) await cuj("CUJ6", async (check) => {
     if (!scratch) throw new Error("run CUJ3 first");
     await setAuth({ ...AUTH, token: "cuj-bad-canary-token" });
-    await pushBundle({ targets: [{ id: "cuj-t1", jql: `key = ${KEY}`, collection: scratch.col, level: "minimal" }] });
+    await pushBundle({ targets: [{ id: "cuj-t1", jql: `key = ${KEY}`, note: scratch.plain, level: "minimal" }] });
     await callProbe("rewind", { roundAgoMs: 700_000 });
     await callProbe("navigate", { itemGuid: lineGuid });
     const halted = await waitFor(`(() => { for (const el of document.querySelectorAll("*")) { if (!el.children.length && /token rejected/.test(el.textContent || "")) return true; } return null; })()`, 25_000);
@@ -312,7 +314,8 @@ const run = async () => {
     check("no Jira data on screen means zero requests (G5-1)", c7 === 0, c7 === 0 ? "0 gateway calls" : `${c7} gateway calls: ${JSON.stringify(await ev("(window.__cujFetches || []).slice()"))}`.slice(0, 260));
     scratch = scratch ?? other;
     check("not run (manual or unit-proven): stale-outside-view semantics follow from the stored watermarks (CUJ7 design note Q1a)", true, "old text shows because no round ran; verified by G5-1 above and unit tests");
-    await callProbe("cleanup"); // trashes every collection setup() created, other's included
+    // No cleanup here: the finally block below runs it on every path and prints its result. A call here trashed the
+    // scratch collections with the output discarded, so that block then reported "nothing harness-owned in view".
   });
 };
 
@@ -337,7 +340,12 @@ try {
 } finally {
   try {
     if (!preChecked) console.log("cleanup: skipped — the workspace was not shown to be free of Jira plugin data");
-    else if ((await ev('typeof window.__cuj')) === "object") console.log("cleanup:", await ev("window.__cuj.cleanup()", { awaitPromise: true }));
+    else if ((await ev('typeof window.__cuj')) === "object") {
+      console.log("cleanup:", await ev("window.__cuj.cleanup()", { awaitPromise: true }));
+      // A reload right after trashPlugin() drops the trash before it syncs, and the collection
+      // comes back (seen live). shortcut: a fixed settle, no sync signal is exposed; raise it if a trashed collection reappears.
+      await sleep(10_000);
+    }
     else console.log("cleanup: no probe instance on the page — nothing trashed");
   } catch (e) { console.log("cleanup FAILED:", String((e && e.message) || e).slice(0, 200)); }
   try {

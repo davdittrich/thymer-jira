@@ -31,6 +31,7 @@ var plugins = (() => {
   var TOKENS = /* @__PURE__ */ new Set(["key", "summary", "status", "statuscategory", "assignee", "priority", "issuetype", "reporter", "resolution", "fixversion"]);
   var LEVELS = ["minimal", "extended", "complete"];
   var QUERY_LEVELS = ["default", ...LEVELS];
+  var levelFromWord = /* @__PURE__ */ __name((word, levels = LEVELS) => word ? levels.find((l) => l.startsWith(word)) : void 0, "levelFromWord");
   function occurrences(template) {
     const seen = /* @__PURE__ */ new Map();
     for (const m of String(template ?? "").matchAll(/%([A-Za-z]+)%/g)) {
@@ -298,6 +299,10 @@ var plugins = (() => {
     return target.level === "default" ? config.level : target.level;
   }
   __name(resolveLevel, "resolveLevel");
+  function showsCard(level) {
+    return level !== "minimal";
+  }
+  __name(showsCard, "showsCard");
   function makeTarget(t, i) {
     return {
       id: typeof t.id === "string" && t.id ? t.id : `target-${i}`,
@@ -1010,9 +1015,9 @@ ${token}`;
     }, "drawRows");
     drawRows();
     const status = h("p", { role: "status", style: "margin:8px 0" });
-    const say = /* @__PURE__ */ __name((text) => {
+    const say = /* @__PURE__ */ __name((text, tone) => {
       status.textContent = text;
-      owner.setStatus(text);
+      owner.setStatus(text, tone);
     }, "say");
     const drawPreview = /* @__PURE__ */ __name(() => {
       preview.textContent = session.lastIssue ? render(templateInput.value, session.lastIssue) : "(a preview appears here once a ticket has been synced)";
@@ -1052,7 +1057,7 @@ ${token}`;
         resetIdentity(session, stored, site, tok, jira.cloudId);
         session.authHalt = false;
         showStored();
-        say(`Connected as ${me?.displayName || me?.accountId || "unknown account"}.`);
+        say(`Connected as ${me?.displayName || me?.accountId || "unknown account"}.`, "ok");
       } catch (e) {
         if (e instanceof JiraError && e.kind === "cloud-id") say("Could not find the cloud ID automatically \u2014 paste it into the Cloud ID field, then test again.");
         else say(owner.describe(e));
@@ -1067,7 +1072,7 @@ ${token}`;
           clearAuth();
           tokenInput.value = "";
           showStored();
-          say(CLEARED_MSG);
+          say(CLEARED_MSG, "ok");
         }, "onclick")
       })
     );
@@ -1134,7 +1139,7 @@ ${token}`;
       if (newToken) session.authHalt = false;
       const unk = unknownTokens(templateInput.value);
       const warnings = [...unk.length ? [`${unk.join(", ")} is not a known token and renders as itself.`] : [], ...fieldWarnings];
-      say(warnings.length ? `Saved. Warning: ${warnings.join(" ")}` : "Settings saved.");
+      say(warnings.length ? `Saved. Warning: ${warnings.join(" ")}` : "Settings saved.", warnings.length ? "problem" : "ok");
       tokenInput.value = "";
     });
     root.replaceChildren(
@@ -1811,7 +1816,7 @@ ${token}`;
           const ks = bare.filter((k) => (members.levelOf.get(k) ?? members.floorOf(k)) === level);
           if (ks.length) await upsertKeys(round, ks, level);
         }
-        const entries = keys.map((key) => ({ key, url: browseUrl(site, key), title: titleOf(key), recordGuid: store.tickets.guidOf(key) ?? void 0 }));
+        const entries = keys.map((key) => ({ key, url: browseUrl(site, key), title: titleOf(key), recordGuid: showsCard(t.level) ? store.tickets.guidOf(key) ?? void 0 : null }));
         const wrote = await store.results.write(t.note, entries);
         if (wrote.gone) errors.push(new Error(`target "${t.id}": its note no longer exists`));
         else {
@@ -2263,7 +2268,8 @@ ${token}`;
     const cut = topLevel.findIndex((i) => i.props?.[MARKER_META] != null);
     const roots = cut < 0 ? /* @__PURE__ */ new Set() : new Set(topLevel.slice(cut).map((i) => i.guid));
     const inRegion = /* @__PURE__ */ __name((i) => roots.has(i.guid) || ancestorsOf(i, byGuid).some((a) => roots.has(a.guid)), "inRegion");
-    return { own, byGuid, topLevel, cut, marker: cut < 0 ? null : topLevel[cut], roots, inRegion };
+    const embedsOf = /* @__PURE__ */ __name((lineGuid) => own.filter((i) => (i.parent_guid ?? "") === lineGuid && i.type === "transclusion"), "embedsOf");
+    return { own, byGuid, topLevel, cut, marker: cut < 0 ? null : topLevel[cut], roots, inRegion, embedsOf };
   }
   __name(pluginRegion, "pluginRegion");
   function partOf(all, name) {
@@ -2884,9 +2890,10 @@ ${token}`;
        * exactly one has `props.itemref === recordGuid` (made as the first child when missing); a duplicate
        * and a child that embeds another ticket record go, through deleteSubtrees. Every other child stays,
        * a transclusion of a non-ticket record included. Only own lines are read (pluginRegion): the lines
-       * of an embedded record that a note read lists are never candidates. No-op returning false with
-       * embeds off, or when the line is not visible yet (the next write finds it).
-       * @param {string} lineGuid @param {string} recordGuid @param {string} [noteGuid] the note of the line; read from the line when absent
+       * of an embedded record that a note read lists are never candidates. A null `recordGuid` means the
+       * line shows no card (level minimal): every ticket-card child goes and none is made. No-op returning
+       * false with embeds off, or when the line is not visible yet (the next write finds it).
+       * @param {string} lineGuid @param {string | null} recordGuid @param {string} [noteGuid] the note of the line; read from the line when absent
        * @param {any} [held] the handle of a line the caller just made or read: a fresh line is not readable by guid yet, and the child goes below this handle
        * @returns {Promise<boolean>} true when the line holds the embed
        */
@@ -2897,10 +2904,10 @@ ${token}`;
         if (!line || !rec) return false;
         const region = pluginRegion(await rec.getLineItems(false), rec.guid);
         const ticketGuids = new Set(ids.values());
-        const children = region.own.filter((i) => (i.parent_guid ?? "") === lineGuid && i.type === "transclusion");
+        const children = region.embedsOf(lineGuid);
         const [keep2, ...dupes] = children.filter((i) => i.props?.itemref === recordGuid);
         const stale2 = children.filter((i) => i.props?.itemref !== recordGuid && ticketGuids.has(i.props?.itemref));
-        if (!keep2 && !await rec.createLineItem(line, null, "transclusion", null, { itemref: recordGuid })) throw new Error(`the embed line below ${lineGuid} was not created`);
+        if (recordGuid && !keep2 && !await rec.createLineItem(line, null, "transclusion", null, { itemref: recordGuid })) throw new Error(`the embed line below ${lineGuid} was not created`);
         await deleteSubtrees([...dupes, ...stale2], region.byGuid);
         return true;
       }, "ensure")
@@ -2980,7 +2987,13 @@ ${token}`;
           prev = line;
           lineOf.set(key, line);
         }
-        for (const [key, e] of want) if (e.recordGuid) await embeds.ensure(lineOf.get(key).guid, e.recordGuid, noteGuid, lineOf.get(key));
+        const ticketGuids = new Set(ids.values());
+        for (const [key, e] of want) {
+          if (e.recordGuid === void 0) continue;
+          const line = lineOf.get(key);
+          if (e.recordGuid === null && !region.embedsOf(line.guid).some((i) => ticketGuids.has(i.props?.itemref))) continue;
+          await embeds.ensure(line.guid, e.recordGuid, noteGuid, line);
+        }
         if (doomed.length) {
           const doomedIds = new Set(doomed.map((l) => l.guid));
           const held = [...region.byGuid.values()].filter((i) => doomedIds.has(i.guid) || ancestorsOf(i, region.byGuid).some((a) => doomedIds.has(a.guid)));
@@ -3250,6 +3263,8 @@ ${token}`;
   // plugin.js
   var PASTE_DEBOUNCE_MS = 1500;
   var PANEL_ID = "jira-settings";
+  var FLASH_MS = 8e3;
+  var WARN_ICON = "alert-triangle";
   var DEFAULTS = (
     /** @type {Config} */
     { site: "", template: "%key% %summary% (%status%)", level: "minimal", targets: [], fields: DEFAULT_FIELDS }
@@ -3353,6 +3368,8 @@ ${token}`;
     ) };
     /** @type {PluginStatusBarItem | null} */
     bar = null;
+    /** The one pending shrink of the bar's label; a newer message restarts it, onUnload clears it. @type {ReturnType<typeof setTimeout> | undefined} */
+    flashTimer;
     /** Set by onUnload, so a store that finishes opening after the unload removes its handlers at once instead of leaking them (thymer-jira-dcy). */
     unloaded = false;
     /** @type {Array<() => void>} */
@@ -3371,8 +3388,11 @@ ${token}`;
         writeAuth({ site: auth.site, token: auth.token });
       } catch {
       }
-      this.bar = this.ui.addStatusBarItem({ label: this.initialStatus(), icon: "ticket", tooltip: "Jira", onClick: /* @__PURE__ */ __name(() => this.dispatch(this.openSettings()), "onClick") });
+      this.bar = this.ui.addStatusBarItem({ label: "", icon: "ticket", tooltip: "Jira", onClick: /* @__PURE__ */ __name(() => this.dispatch(this.openSettings()), "onClick") });
       this.cleanup.push(() => this.bar?.remove());
+      this.cleanup.push(() => clearTimeout(this.flashTimer));
+      const idle = this.initialStatus();
+      this.setStatus(idle.text, idle.ok ? "ok" : "problem");
       this.ui.registerCustomPanelType(PANEL_ID, (panel) => {
         this.dispatch(openSettings(this.owner(), panel, this.session));
       });
@@ -3443,7 +3463,7 @@ ${token}`;
         ["Jira: Embed ticket\u2026", "layout-cards", () => this.dispatch(this.openEmbedDropdown())],
         ["Jira: Clear token", "trash", () => {
           clearAuth();
-          this.setStatus(CLEARED_MSG);
+          this.setStatus(CLEARED_MSG, "ok");
         }]
       ];
       for (const [label, icon, fn] of commands) {
@@ -3474,14 +3494,30 @@ ${token}`;
     siteMismatch() {
       return siteMismatchOf(readAuth(), this.cfg.site);
     }
-    /** @returns {string} the idle line before any refresh ran */
+    /** @returns {{ text: string, ok: boolean }} the idle line before any refresh ran; only "ready" is no problem */
     initialStatus() {
-      if (this.siteMismatch()) return "Jira: the stored token belongs to a different site \u2014 open settings.";
-      return readAuth()?.token ? "Jira: ready" : "Jira: needs token \u2014 open settings.";
+      if (this.siteMismatch()) return { text: "Jira: the stored token belongs to a different site \u2014 open settings.", ok: false };
+      return readAuth()?.token ? { text: "Jira: ready", ok: true } : { text: "Jira: needs token \u2014 open settings.", ok: false };
     }
-    /** @param {string} text */
-    setStatus(text) {
-      this.bar?.setLabel(redact(text, readAuth()?.token));
+    /**
+     * The one writer of the status bar item. The message shows in full for FLASH_MS, then only the icon
+     * stays; the full redacted text is the tooltip. The caller names the tone — the text is never parsed.
+     * "keep" shows the label only: a standing warning keeps its icon and its reason.
+     * @param {string} text @param {import("./src/device.js").StatusTone} [tone]
+     */
+    setStatus(text, tone = "problem") {
+      const bar = this.bar;
+      if (!bar) return;
+      const safe = redact(text, readAuth()?.token);
+      if (tone !== "keep") {
+        bar.setTooltip(safe);
+        bar.setIcon(tone === "ok" ? "ticket" : WARN_ICON);
+      }
+      bar.setLabel(safe);
+      clearTimeout(this.flashTimer);
+      this.flashTimer = setTimeout(() => {
+        if (!this.unloaded) this.bar?.setLabel("");
+      }, FLASH_MS);
     }
     /** One owner for every fire-and-forget dispatch: a rejection becomes a status line, never an unhandled promise (thymer-jira-nai). @param {Promise<unknown>} p */
     dispatch(p) {
@@ -3536,14 +3572,14 @@ ${token}`;
       const note = this.ui.getActivePanel()?.getActiveRecord()?.guid;
       const edit = this.lastEdit;
       const segs = edit && note && edit.record === note ? await store.lines.readSegments(edit.line) : null;
-      if (!edit || !segs) return this.setStatus("Jira: type in the note first, then run Embed ticket again.");
+      if (!edit || !segs) return this.setStatus("Jira: type in the note first, then run Embed ticket again.", "keep");
       const anchor = this.ui.getActivePanel()?.getElement();
-      if (!anchor) return this.setStatus("Jira: no open note to attach the ticket list to.");
+      if (!anchor) return this.setStatus("Jira: no open note to attach the ticket list to.", "keep");
       const place = segs.every((s) => s.type === "text" && !String(s.text ?? "").trim()) ? { fill: edit.line } : { after: edit.line };
       const here = await this.keyOfActiveNote({ withRegion: false });
       const keys = "key" in here ? [here.key] : [];
       for (const r of await store.tickets.rows()) if (!keys.includes(r.key)) keys.push(r.key);
-      if (!keys.length) return this.setStatus("Jira: no ticket is known yet \u2014 paste a Jira link or key into a note first.");
+      if (!keys.length) return this.setStatus("Jira: no ticket is known yet \u2014 paste a Jira link or key into a note first.", "keep");
       const options = keys.map((key) => {
         const name = recordName(this.data, store.tickets.guidOf(key) ?? "");
         return { label: name && name !== key ? `${key} ${name}` : key, onSelected: /* @__PURE__ */ __name(() => {
@@ -3560,32 +3596,35 @@ ${token}`;
     }
     /**
      * The line command !jira KEY [minimal|extended|complete] (kvl7.18): KEY alone embeds at the default
-     * level, KEY and a level pin that level. Any other shape gives one status line and no write; the
-     * embed itself is embedTicket, which owns every gate. @param {string} args @param {string} lineGuid
+     * level, KEY and a level (or any prefix of it, such as e) pin that level. Any other shape gives one
+     * status line and no write; the embed itself is embedTicket, which owns every gate.
+     * @param {string} args @param {string} lineGuid
      */
     async jiraCommand(args, lineGuid) {
       const [key, level, ...extra] = args.split(/\s+/).filter(Boolean);
-      if (!isIssueKey(key) || extra.length || level !== void 0 && !LEVELS.includes(level)) return this.setStatus("Jira: use !jira KEY [minimal|extended|complete]");
+      const full = levelFromWord(level);
+      if (!isIssueKey(key) || extra.length || level !== void 0 && !full) return this.setStatus("Jira: use !jira KEY [minimal|extended|complete] (or m, e, c)", "keep");
       return this.embedTicket(
         key,
         { fill: lineGuid },
         /** @type {Level | undefined} */
-        level
+        full
       );
     }
     /**
      * The argument parser of the query line command !jira-jql (kvl7.24): a first word
-     * that is a query level is the level, the rest is the JQL; a trailing word is always JQL. Null when no JQL remains.
+     * that is a query level or a prefix of one (e, c, m, d) is the level, the rest is the JQL; a
+     * trailing word is always JQL. Null when no JQL remains.
      * @param {string} args @returns {{ level: QueryLevel, jql: string } | null}
      */
     parseQueryArgs(args) {
       const text = args.trim();
       const first = text.split(/\s+/, 1)[0];
-      const isLevel = QUERY_LEVELS.includes(first);
-      const jql = isLevel ? text.slice(first.length).trim() : text;
+      const level = levelFromWord(first, QUERY_LEVELS);
+      const jql = level ? text.slice(first.length).trim() : text;
       return jql ? { level: (
         /** @type {QueryLevel} */
-        isLevel ? first : "default"
+        level ?? "default"
       ), jql } : null;
     }
     /**
@@ -3597,9 +3636,9 @@ ${token}`;
       const store = this.store;
       if (!store) return this.setStatus("Jira: not ready yet \u2014 try again in a moment.");
       const note = line.record?.guid;
-      if (!note || !await store.lines.eligibleForPaste(line.guid)) return this.setStatus("Jira: this line belongs to the plugin; type in a line of your own.");
+      if (!note || !await store.lines.eligibleForPaste(line.guid)) return this.setStatus("Jira: this line belongs to the plugin; type in a line of your own.", "keep");
       const query = this.parseQueryArgs(args);
-      if (!query) return this.setStatus("Jira: use !jira-jql [level] <JQL>");
+      if (!query) return this.setStatus("Jira: use !jira-jql [level] <JQL>", "keep");
       const seen = await store.lines.readSegments(line.guid);
       const code = `jira-jql ${args}`;
       if (!seen || !await store.lines.replaceSegments(line.guid, [{ type: "code", text: code }], seen)) return this.setStatus("Jira: the line changed meanwhile; run the command again.");
@@ -3627,7 +3666,7 @@ ${token}`;
         this.setStatus("Jira: the query could not be saved.");
         return false;
       }
-      if (at >= 0) this.setStatus("Jira: this note's query was replaced.");
+      if (at >= 0) this.setStatus("Jira: this note's query was replaced.", "ok");
       return true;
     }
     /**
@@ -3659,11 +3698,12 @@ ${token}`;
     async embedTicket(key, place, level) {
       const store = this.store;
       if (!store) return this.setStatus("Jira: not ready yet \u2014 try again in a moment.");
-      if (!isIssueKey(key)) return this.setStatus(`Jira: ${key} is not an issue key.`);
+      const levelUsed = level ?? resolveLevel({ level: "default" }, this.cfg);
+      if (!isIssueKey(key)) return this.setStatus(`Jira: ${key} is not an issue key.`, "keep");
       const site = normalizeSite(this.cfg.site);
       if (!site) return this.setStatus("Jira: set the Jira site in settings first.");
       const at = "fill" in place ? place.fill : place.after;
-      if (!await store.lines.eligibleForPaste(at)) return this.setStatus("Jira: this line belongs to the plugin; type in a line of your own.");
+      if (!await store.lines.eligibleForPaste(at)) return this.setStatus("Jira: this line belongs to the plugin; type in a line of your own.", "keep");
       let made = null;
       let held = false;
       try {
@@ -3671,7 +3711,7 @@ ${token}`;
         const row = guid ? (await store.tickets.rows()).find((r) => r.key === key) : void 0;
         const needTitle = !this.session.issueCache.get(key)?.fields;
         if (!guid || needTitle || level && stale(row, level, this.cfg.fields)) {
-          if (this.session.running) return this.setStatus("Jira: a refresh is already running.");
+          if (this.session.running) return this.setStatus("Jira: a refresh is already running.", "keep");
           const auth = readAuth();
           if (!auth || !gatesOpen({ now: Date.now(), hasToken: Boolean(auth.token), siteMismatch: this.siteMismatch(), authHalt: this.session.authHalt, localCooldownUntil: this.session.localCooldownUntil })) return this.setStatus("Jira: cannot reach Jira now \u2014 check the token and the site in Jira settings.");
           this.session.running = true;
@@ -3681,7 +3721,7 @@ ${token}`;
           rememberCloudId(auth, jira);
           const res = (
             /** @type {any} */
-            await upsertNow({ jira, store, config: this.cfg, session: this.session, now: Date.now }, [key], level ?? resolveLevel({ level: "default" }, this.cfg))
+            await upsertNow({ jira, store, config: this.cfg, session: this.session, now: Date.now }, [key], levelUsed)
           );
           if (!(res.fetched instanceof Map)) {
             const last = res.errors?.length ? res.errors[res.errors.length - 1] : null;
@@ -3709,8 +3749,10 @@ ${token}`;
       } finally {
         if (held) this.session.running = false;
       }
-      if (store.embeds.ok()) await store.embeds.ensure(made.lineGuid, made.guid, void 0, made.handle ?? void 0);
-      else this.setStatus("Jira: embeds are off on this device; link written.");
+      if (showsCard(levelUsed)) {
+        if (store.embeds.ok()) await store.embeds.ensure(made.lineGuid, made.guid, void 0, made.handle ?? void 0);
+        else this.setStatus("Jira: embeds are off on this device; link written.");
+      } else if ("fill" in place) await store.embeds.ensure(made.lineGuid, null);
       const note = this.ui.getActivePanel()?.getActiveRecord()?.guid ?? this.lastEdit?.record;
       if (note) this.lastEdit = { line: made.lineGuid, record: note };
     }
@@ -3764,14 +3806,14 @@ ${token}`;
       const round = manual ? null : await store.state.getRound();
       const blocked = blockedBy({ now: Date.now(), round, running: this.session.running, authHalt: this.session.authHalt, hasToken: Boolean(auth?.token), siteMismatch: this.siteMismatch(), localCooldownUntil: this.session.localCooldownUntil });
       if (blocked) {
-        if (manual) this.setStatus(this.blockedLine(blocked));
+        if (manual) this.setStatus(this.blockedLine(blocked), blocked === "running" ? "keep" : "problem");
         return;
       }
       if (!auth) return;
       this.session.running = true;
       const stillCurrent = /* @__PURE__ */ __name(() => readAuth()?.token === auth.token, "stillCurrent");
       try {
-        this.setStatus("Jira: refreshing\u2026");
+        this.setStatus("Jira: refreshing\u2026", "keep");
         const jira = await this.owner().buildJira({ site: auth.site, token: auth.token, cloudId: auth.cloudId, cancelled: this.cancelSignal(auth) });
         rememberCloudId(auth, jira);
         const reconciled = await store.state.getReconciled();
@@ -3779,7 +3821,7 @@ ${token}`;
         const res = await refresh({ jira, store, config: this.cfg, session: this.session, now: Date.now, reconcile: Boolean(reconciled && nowMs - reconciled >= 864e5) });
         if (res.halted === "auth" && stillCurrent()) this.session.authHalt = true;
         const last = res.errors?.length ? res.errors[res.errors.length - 1] : null;
-        if (!isCancelled(last)) this.setStatus(last ? describe(last) : `Jira: refreshed at ${new Date(nowMs).toLocaleTimeString()}`);
+        if (!isCancelled(last)) this.setStatus(last ? describe(last) : `Jira: refreshed at ${new Date(nowMs).toLocaleTimeString()}`, last ? "problem" : "ok");
       } catch (e) {
         if (e instanceof JiraError && e.kind === "auth") {
           if (stillCurrent()) this.session.authHalt = true;
@@ -3801,7 +3843,7 @@ ${token}`;
         case "running":
           return "Jira: a refresh is already running.";
         default:
-          return this.initialStatus();
+          return this.initialStatus().text;
       }
     }
     /**
@@ -3845,6 +3887,7 @@ ${token}`;
         }, "connect"),
         // fetch defaults to globalThis.fetch inside jira.js (thymer-jira-rv0)
         setStatus: /* @__PURE__ */ __name((text) => this.setStatus(text), "setStatus"),
+        // paste messages are all problems or hints of their own: no tone
         describe,
         schedule: /* @__PURE__ */ __name((lineGuid, restarts) => {
           if (this.unloaded || this.pasteTimers.has(lineGuid)) return;
@@ -3866,7 +3909,7 @@ ${token}`;
         openNote: /* @__PURE__ */ __name(() => this.settingsNote, "openNote"),
         noteName: /* @__PURE__ */ __name((guid) => recordName(this.data, guid), "noteName"),
         describe,
-        setStatus: /* @__PURE__ */ __name((text) => this.setStatus(text), "setStatus")
+        setStatus: /* @__PURE__ */ __name((text, tone) => this.setStatus(text, tone), "setStatus")
       };
     }
     /** Persists the shared config, after the result regions of dropped queries are cleared; Thymer reloads every device when it changes. @param {Config} next */

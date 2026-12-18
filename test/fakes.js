@@ -102,11 +102,11 @@ export function fakeStore(seed = {}) {
   const upserted = [];
   /** Every tickets.trashOrphans call of the round, in order. @type {Array<{ regionKeys: Set<string>, skip: Set<string>, max: number, ownsRound: () => Promise<boolean>, owned: boolean }>} */
   const orphanCalls = [];
-  /** Every results.write call's note guid and entries (recordGuid included), in call order. @type {Array<{ guid: string, entries: Array<{ key: string, url: string, title?: string, recordGuid?: string }> }>} */
+  /** Every results.write call's note guid and entries (recordGuid included), in call order. @type {Array<{ guid: string, entries: Array<{ key: string, url: string, title?: string, recordGuid?: string | null }> }>} */
   const resultEntries = [];
 
   /** Every line insertAfter made, and every embeds.ensure call, in order (kvl7.14). @type {Array<{ after: string, segments: any[], guid: string }>} */ const inserted = [];
-  /** @type {Array<{ line: string, record: string, note?: string, held?: any }>} */ const ensured = [];
+  /** @type {Array<{ line: string, record: string | null, note?: string, held?: any }>} */ const ensured = [];
 
   /** Every lines.write call of a line command, in order (kvl7.18). @type {Array<[string, string]>} */ const typed = [];
 
@@ -116,7 +116,7 @@ export function fakeStore(seed = {}) {
     typed,
     embeds: {
       ok: () => seed.embedsOff !== true,
-      ensure: async (/** @type {string} */ line, /** @type {string} */ record, /** @type {string} [note] */ note, /** @type {any} [held] */ held) => (ensured.push({ line, record, note, held }), true),
+      ensure: async (/** @type {string} */ line, /** @type {string | null} */ record, /** @type {string} [note] */ note, /** @type {any} [held] */ held) => (seed.embedsOff === true ? false : (ensured.push({ line, record, note, held }), true)), // like the real ensure: a no-op with embeds off
     },
     resultEntries,
     writes,
@@ -217,7 +217,7 @@ export function fakeStore(seed = {}) {
         const lines = notes.get(guid);
         return lines ? { keys: [...new Set(lines.map((l) => l.key))] } : { gone: true };
       },
-      write: async (/** @type {string} */ guid, /** @type {Array<{ key: string, url: string, title?: string, recordGuid?: string }>} */ entries) => {
+      write: async (/** @type {string} */ guid, /** @type {Array<{ key: string, url: string, title?: string, recordGuid?: string | null }>} */ entries) => {
         const lines = notes.get(guid);
         if (!lines) return { gone: true };
         resultEntries.push({ guid, entries: entries.map((e) => ({ ...e })) });

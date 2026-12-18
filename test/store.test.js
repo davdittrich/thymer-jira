@@ -2052,6 +2052,39 @@ test("a duplicate embed goes; a child transclusion of a non-ticket record and a 
   assert.deepEqual(seam.writes, ["delete dup"]);
 });
 
+test("ensure with a null record guid deletes the ticket-card children and keeps every other child, and creates nothing", async () => {
+  const { store, note, seam } = await embedWriteRig({ note: embedNote("tk-1") });
+  seam.mkLine(note, { guid: "nt", parentGuid: "r1", type: "transclusion", props: { itemref: "page-9" } });
+  seam.mkLine(note, { guid: "uc", parentGuid: "r1", segments: [{ type: "text", text: "mine" }] });
+  seam.writes.length = 0;
+  assert.equal(await store.embeds.ensure("r1", null, "note-rec"), true);
+  assert.deepEqual(kids(note, seam.byGuid.get("r1")).map((/** @type {any} */ l) => l.guid), ["nt", "uc"], "the non-ticket transclusion and the user line stay");
+  assert.deepEqual(seam.writes, ["delete e1"]);
+  seam.writes.length = 0;
+  assert.equal(await store.embeds.ensure("r1", null, "note-rec"), true, "a line with no card: nothing to do");
+  assert.deepEqual(seam.writes, [], "no broken itemref:null card is created");
+});
+
+test("a null record guid in a results write removes the card of a kept line; a line with no card costs no extra read; undefined leaves the card", async () => {
+  const { store, note, seam } = await embedWriteRig({ note: embedNote("tk-1") });
+  await store.results.write("note-rec", [entry("A-1", "T")]); // undefined: the card stays
+  assert.equal(seam.byGuid.has("e1"), true);
+  seam.writes.length = 0;
+  assert.deepEqual(await store.results.write("note-rec", [{ ...entry("A-1", "T"), recordGuid: null }]), { keys: ["A-1"], changed: 0 });
+  assert.equal(seam.byGuid.has("e1"), false, "the card goes");
+  assert.deepEqual(seam.writes, ["delete e1"]);
+  let reads = 0;
+  const get = note.getLineItems;
+  note.getLineItems = (/** @type {any[]} */ ...a) => (reads++, get.apply(note, a));
+  await store.results.write("note-rec", [entry("A-1", "T")]);
+  const base = reads;
+  reads = 0;
+  seam.writes.length = 0;
+  await store.results.write("note-rec", [{ ...entry("A-1", "T"), recordGuid: null }, { ...entry("A-2", "T"), recordGuid: null }]);
+  assert.equal(reads, base, "no card under a kept line, a new line has none: no second read");
+  assert.deepEqual(note.__lines.filter((/** @type {any} */ l) => l.type === "transclusion"), [], "a new line gets no card");
+});
+
 test("an entry without a record guid writes no embed and deletes none (kvl7.10)", async () => {
   const { store, seam } = await embedWriteRig({ note: embedNote("tk-2") });
   await store.results.write("note-rec", [entry("A-1", "T")]);

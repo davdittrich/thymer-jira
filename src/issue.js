@@ -14,6 +14,14 @@ export const LEVELS = ["minimal", "extended", "complete"];
 /** The levels a query target may carry: "default" means the config's level at the start of a round (resolved by the round). */
 export const QUERY_LEVELS = ["default", ...LEVELS];
 
+/**
+ * The level a typed word names: the level it is a non-empty prefix of, so "e" and "ext" both mean
+ * extended. Every level starts with its own letter, so a prefix names at most one. Case-sensitive.
+ * @param {string | undefined} word @param {string[]} [levels]
+ * @returns {string | undefined}
+ */
+export const levelFromWord = (word, levels = LEVELS) => (word ? levels.find((l) => l.startsWith(word)) : undefined);
+
 /** Every `%name%` occurrence of the template, in order, with duplicates removed. @param {string} template */
 function occurrences(template) {
   /** @type {Map<string, string>} */ const seen = new Map();
@@ -370,6 +378,14 @@ export function stale(row, level, fields) {
  */
 export function resolveLevel(target, config) {
   return target.level === "default" ? config.level : target.level;
+}
+
+/**
+ * The one level rule for the embedded ticket card under a link line: minimal shows the link line only.
+ * @param {string} level @returns {boolean}
+ */
+export function showsCard(level) {
+  return level !== "minimal";
 }
 
 /**

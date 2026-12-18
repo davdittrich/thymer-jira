@@ -7,7 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readAuth, writeAuth } from "../src/device.js";
+import { clearAuth, readAuth, writeAuth } from "../src/device.js";
 import { readFileSync } from "node:fs";
 import { DEFAULT_FIELDS, linkTitle, owned, readStamp } from "../src/issue.js";
 import { createLineCommands } from "thymer-line-commands";
@@ -143,7 +143,7 @@ test("a meta-only update or a hidden-collection line arms no paste timer (thymer
   p.getGuid = () => "plug-1";
   p.getWorkspaceGuid = () => "ws1";
   p.getConfiguration = () => ({ custom: {} });
-  p.ui = { addStatusBarItem: () => ({ remove() {}, setLabel() {} }), registerCustomPanelType() {}, addCommandPaletteCommand: () => ({ remove() {} }), getActivePanel: () => null };
+  p.ui = { addStatusBarItem: () => ({ remove() {}, setLabel() {}, setTooltip() {}, setIcon() {} }), registerCustomPanelType() {}, addCommandPaletteCommand: () => ({ remove() {} }), getActivePanel: () => null };
   p.events = { on: (/** @type {string} */ name, /** @type {any} */ fn) => ((handlers[name] ??= []).push(fn), name), off() {} };
   p.data = {}; // openStore fails at once; the test sets its own store
   p.onLoad();
@@ -171,12 +171,165 @@ test("a storage error at load does not stop the plugin from loading (frm)", () =
     p.getGuid = () => "plug-1";
     p.getWorkspaceGuid = () => "ws1";
     p.getConfiguration = () => ({ custom: { site: SITE } });
-    p.ui = { addStatusBarItem: () => ({ remove() {}, setLabel() {} }), registerCustomPanelType() {}, addCommandPaletteCommand: () => (commands++, { remove() {} }), getActivePanel: () => null };
+    p.ui = { addStatusBarItem: () => ({ remove() {}, setLabel() {}, setTooltip() {}, setIcon() {} }), registerCustomPanelType() {}, addCommandPaletteCommand: () => (commands++, { remove() {} }), getActivePanel: () => null };
     p.events = { on: () => "id", off() {} };
     p.data = {};
     p.onLoad();
   } finally { globalThis.localStorage.setItem = realSet; p.onUnload(); }
   assert.equal(commands, 6);
+});
+
+// ---------------------------------------------------------------- the status bar item flashes, then shrinks to its icon
+
+/**
+ * A loaded Plugin whose status bar item records every call as [method, value]; the calls of the
+ * load itself are dropped, so each test starts from the first message it sends.
+ * @returns {{ p: any, calls: Array<[string, any]>, loaded: Array<[string, any]> }}
+ */
+function barEnv() {
+  delete /** @type {any} */ (globalThis)[Symbol.for("thymer.lineCommands")];
+  /** @type {Array<[string, any]>} */ const calls = [];
+  const bar = { remove() {}, setLabel: (/** @type {string} */ t) => calls.push(["label", t]), setTooltip: (/** @type {string} */ t) => calls.push(["tooltip", t]), setIcon: (/** @type {string} */ i) => calls.push(["icon", i]) };
+  /** @type {any} */ const p = new Plugin();
+  p.getGuid = () => "plug-1";
+  p.getWorkspaceGuid = () => "ws1";
+  p.getConfiguration = () => ({ custom: { site: SITE } });
+  p.initStore = async () => {};
+  p.ui = { addStatusBarItem: () => bar, registerCustomPanelType() {}, addCommandPaletteCommand: () => ({ remove() {} }), getActivePanel: () => null };
+  p.events = { on: () => "id", off() {} };
+  p.data = {};
+  p.onLoad();
+  const loaded = calls.splice(0);
+  return { p, calls, loaded };
+}
+/** The last value written by `method`. @param {Array<[string, any]>} calls @param {string} method */
+const lastOf = (calls, method) => calls.filter(([m]) => m === method).at(-1)?.[1];
+
+test("a status message shows in full as label and tooltip, redacted (statusbar)", () => {
+  writeAuth({ site: SITE, token: "sekret-token-123" });
+  const { p, calls } = barEnv();
+  p.setStatus("Jira: boom sekret-token-123");
+  const label = lastOf(calls, "label");
+  assert.match(label, /^Jira: boom /);
+  assert.ok(!label.includes("sekret-token-123"), label);
+  assert.equal(lastOf(calls, "tooltip"), label, "the tooltip carries the same full redacted text");
+  p.onUnload();
+});
+
+test("the label shrinks to nothing 8 s after the last message; a newer message restarts the wait (statusbar)", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { p, calls } = barEnv();
+  p.setStatus("Jira: one");
+  t.mock.timers.tick(5000);
+  p.setStatus("Jira: two");
+  t.mock.timers.tick(7999); // 12.999 s after the first message, 7.999 s after the second
+  assert.equal(lastOf(calls, "label"), "Jira: two");
+  t.mock.timers.tick(1);
+  assert.equal(lastOf(calls, "label"), "");
+  assert.equal(lastOf(calls, "tooltip"), "Jira: two", "the tooltip keeps the last message");
+  p.onUnload();
+});
+
+test("a problem shows the warning icon, a message with tone ok the ticket icon (statusbar)", () => {
+  const { p, calls } = barEnv();
+  p.setStatus("Jira: token rejected");
+  assert.equal(lastOf(calls, "icon"), "alert-triangle");
+  p.setStatus("Jira: ready", "ok");
+  assert.equal(lastOf(calls, "icon"), "ticket");
+  p.setStatus("Jira: boom again");
+  assert.equal(lastOf(calls, "icon"), "alert-triangle", "a message with no tone after an ok one is a problem again");
+  p.onUnload();
+});
+
+test("tone keep changes the label only: icon and tooltip stay, warning or ticket (statusbar)", () => {
+  const { p, calls } = barEnv();
+  p.setStatus("Jira: token rejected");
+  calls.length = 0;
+  p.setStatus("Jira: a hint", "keep");
+  assert.deepEqual(calls, [["label", "Jira: a hint"]], "no icon call and no tooltip call");
+  p.setStatus("Jira: ready", "ok");
+  calls.length = 0;
+  p.setStatus("Jira: another hint", "keep");
+  assert.deepEqual(calls, [["label", "Jira: another hint"]]);
+  p.onUnload();
+});
+
+test("a kept message still flashes: the label shrinks 8 s later (statusbar)", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { p, calls } = barEnv();
+  p.setStatus("Jira: a hint", "keep");
+  t.mock.timers.tick(8000);
+  assert.equal(lastOf(calls, "label"), "");
+  p.onUnload();
+});
+
+test("the tone passes through the owner wrapper; the paste wrapper forwards the text only (statusbar)", () => {
+  const { p, calls } = barEnv();
+  p.owner().setStatus("Jira: ok via settings", "ok");
+  assert.equal(lastOf(calls, "icon"), "ticket");
+  calls.length = 0;
+  p.owner().setStatus("Jira: kept via settings", "keep");
+  assert.deepEqual(calls, [["label", "Jira: kept via settings"]]);
+  p.pasteDeps().setStatus("Jira: paste says problem", "ok");
+  assert.equal(lastOf(calls, "icon"), "alert-triangle", "paste never marks a tone; the default is a problem");
+  p.onUnload();
+});
+
+test("a usage hint or guidance message leaves the icon as it was (statusbar)", async () => {
+  /** @type {Array<[string, () => Promise<unknown>]>} */
+  const cases = [];
+  const { p, calls } = barEnv();
+  p.store = fakeStore({ notes: { n1: [] } });
+  cases.push(["!jira with a bad key", () => p.jiraCommand("not a key", "L1")]);
+  cases.push(["!jira-jql with no query", () => p.jqlCommand("", { guid: "L1", record: { guid: "n1" } })]);
+  cases.push(["Embed ticket with no edit", () => p.openEmbedDropdown()]);
+  for (const first of ["Jira: token rejected", "ticket"]) {
+    for (const [name, run] of cases) {
+      if (first === "ticket") p.setStatus("Jira: ready", "ok"); else p.setStatus(first);
+      const icon = lastOf(calls, "icon");
+      calls.length = 0;
+      await run();
+      assert.equal(calls.some(([m]) => m === "icon"), false, `${name}: no icon call over ${icon}`);
+      assert.equal(calls.some(([m]) => m === "tooltip"), false, `${name}: no tooltip call`);
+      assert.match(String(lastOf(calls, "label")), /Jira: /, `${name}: the hint shows as the label`);
+    }
+  }
+  p.onUnload();
+});
+
+test("embedTicket with a text that is no issue key leaves the icon as it was (statusbar)", async () => {
+  const { p, calls } = barEnv();
+  p.store = fakeStore({ notes: { n1: [] } });
+  p.cfg = { site: SITE, template: "%key%", level: "minimal", targets: [] };
+  p.setStatus("Jira: token rejected");
+  calls.length = 0;
+  await p.embedTicket("bad key", { fill: "L1" });
+  assert.deepEqual(calls.filter(([m]) => m !== "label"), []);
+  p.onUnload();
+});
+
+test("load applies the status once: ready is ok, a missing token is a problem (statusbar)", () => {
+  writeAuth({ site: SITE, token: "tok-1" });
+  const ready = barEnv();
+  assert.deepEqual(ready.loaded.filter(([m]) => m !== "label").sort(), [["icon", "ticket"], ["tooltip", "Jira: ready"]]);
+  ready.p.onUnload();
+  clearAuth();
+  const none = barEnv();
+  assert.equal(lastOf(none.loaded, "icon"), "alert-triangle");
+  assert.match(lastOf(none.loaded, "tooltip"), /needs token/);
+  none.p.onUnload();
+});
+
+test("unload clears the timer: no bar write follows (statusbar)", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { p, calls } = barEnv();
+  p.setStatus("Jira: one");
+  const before = calls.length;
+  p.onUnload();
+  t.mock.timers.tick(10_000);
+  p.setStatus("Jira: after unload"); // the bar is gone: nothing is written and no timer is armed
+  t.mock.timers.tick(10_000);
+  assert.equal(calls.length, before);
 });
 
 test("a round stores the cloud ID its client looked up (b36)", async () => {
@@ -205,10 +358,68 @@ test("a manual refresh during a running round says so (e2d)", async () => {
   writeAuth({ site: SITE, token: "tok-run", cloudId: "cloud-1" });
   const p = mkPlugin();
   p.session.running = true;
-  /** @type {string[]} */ const statuses = [];
-  p.setStatus = (/** @type {string} */ t) => statuses.push(t);
+  /** @type {Array<[string, string | undefined]>} */ const statuses = [];
+  p.setStatus = (/** @type {string} */ t, /** @type {string | undefined} */ tone) => statuses.push([t, tone]);
   await p.runRefresh(true);
-  assert.match(String(statuses.at(-1)), /already running/);
+  assert.match(String(statuses.at(-1)?.[0]), /already running/);
+  assert.equal(statuses.at(-1)?.[1], "keep", "nothing failed: the icon stays");
+});
+
+test("a manual refresh blocked by a running round leaves the icon as it was (statusbar)", async () => {
+  writeAuth({ site: SITE, token: "[REDACTED:API key param]", cloudId: "cloud-1" });
+  const { p, calls } = barEnv();
+  p.cfg = mkPlugin().cfg;
+  p.store = fakeStore({ notes: { n1: [] } });
+  p.session.running = true;
+  p.setStatus("Jira: token rejected");
+  calls.length = 0;
+  await p.runRefresh(true);
+  assert.deepEqual(calls.filter(([m]) => m !== "label"), []);
+  assert.match(String(lastOf(calls, "label")), /already running/);
+  p.onUnload();
+});
+
+test("a blocked manual refresh other than a running round is a problem (statusbar)", async () => {
+  writeAuth({ site: SITE, token: "[REDACTED:API key param]", cloudId: "cloud-1" });
+  const p = mkPlugin();
+  p.session.authHalt = true;
+  /** @type {Array<[string, string | undefined]>} */ const statuses = [];
+  p.setStatus = (/** @type {string} */ t, /** @type {string | undefined} */ tone) => statuses.push([t, tone]);
+  await p.runRefresh(true);
+  assert.match(String(statuses.at(-1)?.[0]), /token rejected/);
+  assert.notEqual(statuses.at(-1)?.[1], "keep");
+  assert.notEqual(statuses.at(-1)?.[1], "ok");
+});
+
+test("a round starting over a warning keeps the warning until its outcome (statusbar)", async () => {
+  writeAuth({ site: SITE, token: "[REDACTED:API key param]", cloudId: "cloud-1" });
+  const { p, calls } = barEnv();
+  p.cfg = mkPlugin().cfg;
+  p.store = fakeStore({ notes: { n1: [] } });
+  /** @type {unknown} */ let iconDuringRound;
+  p.owner = () => ({ buildJira: async () => { iconDuringRound = calls.some(([m]) => m === "icon"); return { cloudId: "cloud-1", cancelled: () => false, me: async () => ({ timeZone: "UTC" }), async *search() {} }; } });
+  p.setStatus("Jira: token rejected");
+  calls.length = 0;
+  await p.runRefresh(true);
+  assert.match(String(calls.find(([m]) => m === "label")?.[1]), /refreshing/);
+  assert.equal(iconDuringRound, false, "refreshing… writes no icon: the warning stays until the outcome");
+  assert.equal(lastOf(calls, "icon"), "ticket", "a clean outcome ends with the ticket icon");
+  assert.match(String(lastOf(calls, "label")), /refreshed at/);
+  p.onUnload();
+});
+
+test("a round that starts clean and fails ends with the warning (statusbar)", async () => {
+  writeAuth({ site: SITE, token: "[REDACTED:API key param]", cloudId: "cloud-1" });
+  const { p, calls } = barEnv();
+  p.cfg = mkPlugin().cfg;
+  p.store = fakeStore({ notes: { n1: [] } });
+  p.owner = () => ({ buildJira: async () => { throw new Error("boom"); } });
+  p.setStatus("Jira: ready", "ok");
+  calls.length = 0;
+  await p.runRefresh(true);
+  assert.equal(lastOf(calls, "icon"), "alert-triangle");
+  assert.equal(calls.some(([m, v]) => m === "icon" && v === "ticket"), false, "no ticket icon during the round");
+  p.onUnload();
 });
 
 test("the session forgets a rejected bare key after NOT_FOUND_TTL_MS (fxaj)", () => {
@@ -318,7 +529,7 @@ test("Jira: Peek ticket is registered with the eye icon and removed on unload (k
   p.getGuid = () => "plug-1";
   p.getWorkspaceGuid = () => "ws1";
   p.getConfiguration = () => ({ custom: {} });
-  p.ui = { addStatusBarItem: () => ({ remove() {}, setLabel() {} }), registerCustomPanelType() {}, addCommandPaletteCommand: (/** @type {any} */ o) => { const c = { label: o.label, icon: o.icon, removed: false }; cmds.push(c); return { remove() { c.removed = true; } }; }, getActivePanel: () => null };
+  p.ui = { addStatusBarItem: () => ({ remove() {}, setLabel() {}, setTooltip() {}, setIcon() {} }), registerCustomPanelType() {}, addCommandPaletteCommand: (/** @type {any} */ o) => { const c = { label: o.label, icon: o.icon, removed: false }; cmds.push(c); return { remove() { c.removed = true; } }; }, getActivePanel: () => null };
   p.events = { on: () => "id", off() {} };
   p.data = {};
   p.onLoad();
@@ -357,7 +568,7 @@ function embedEnv({ seed = { tickets: [{ key: "AB-1", hash: "h" }] }, lines = { 
   p.initStore = async () => {};
   p.setStatus = (/** @type {string} */ t) => statuses.push(t);
   p.ui = {
-    addStatusBarItem: () => ({ remove() {}, setLabel() {} }),
+    addStatusBarItem: () => ({ remove() {}, setLabel() {}, setTooltip() {}, setIcon() {} }),
     registerCustomPanelType() {},
     addCommandPaletteCommand: (/** @type {any} */ o) => { const c = { label: o.label, icon: o.icon, removed: false, run: o.onSelected }; cmds.push(c); return { remove() { c.removed = true; } }; },
     getActivePanel: () => panel,
@@ -366,6 +577,7 @@ function embedEnv({ seed = { tickets: [{ key: "AB-1", hash: "h" }] }, lines = { 
   p.events = { on: (/** @type {string} */ name, /** @type {any} */ fn) => ((handlers[name] ??= []).push(fn), name), off() {} };
   p.data = { getRecord: (/** @type {string} */ g) => ({ getName: () => names[g] ?? "" }), getLineItem: async (/** @type {string} */ g) => (lines[g] ? { guid: g, segments: lines[g], record: { guid: record } } : null) };
   p.onLoad();
+  statuses.shift(); // the idle message the load itself sends is no command's status; a failed register after it stays
   p.cfg = { site, template: "%key% %summary%", level: "minimal", targets: [] };
   const store = fakeStore(seed);
   p.store = store;
@@ -473,8 +685,38 @@ test("picking a key passes no level and the place the tracked line gives (kvl7.1
   assert.equal(e.dropdowns[0].destroyed, true, "a pick destroys its list");
 });
 
+test("at minimal, pinned or by the config default, the link line is written and no card is made; at extended one is", async () => {
+  const none = embedEnv();
+  await none.p.embedTicket("AB-1", { after: "L1" }); // the config level is minimal
+  assert.equal(none.store.inserted.length, 1);
+  assert.equal(none.store.ensured.length, 0, "default level minimal");
+  assert.deepEqual(none.statuses, [], "no 'embeds are off' status either");
+  const pinned = embedEnv({ seed: { tickets: [{ key: "AB-1", ...readStamp(owned("minimal", mkIssue("AB-1")).stamp) }] } }); // a row at minimal: a pin to minimal needs no refetch
+  pinned.p.cfg = { ...pinned.p.cfg, level: "extended" };
+  await pinned.p.embedTicket("AB-1", { after: "L1" }, "minimal");
+  assert.equal(pinned.store.inserted.length, 1);
+  assert.equal(pinned.store.ensured.length, 0, "a pinned minimal beats an extended default");
+  const off = embedEnv({ seed: { tickets: [{ key: "AB-1", hash: "h" }], embedsOff: true } });
+  await off.p.embedTicket("AB-1", { after: "L1" });
+  assert.deepEqual(off.statuses, []);
+  const extended = embedEnv({ seed: { tickets: [{ key: "AB-1", ...readStamp(owned("extended", mkIssue("AB-1")).stamp) }] } });
+  await extended.p.embedTicket("AB-1", { after: "L1" }, "extended");
+  assert.equal(extended.store.ensured.length, 1);
+});
+
+test("at minimal, filling a line removes a card already under it; with embeds off it makes no call", async () => {
+  const fill = embedEnv({ lines: { L2: [] } }); // the config level is minimal
+  await fill.p.embedTicket("AB-1", { fill: "L2" });
+  assert.deepEqual(fill.store.ensured.map((x) => [x.line, x.record]), [["L2", null]]);
+  const off = embedEnv({ lines: { L2: [] }, seed: { tickets: [{ key: "AB-1", hash: "h" }], embedsOff: true } });
+  await off.p.embedTicket("AB-1", { fill: "L2" });
+  assert.equal(off.store.ensured.length, 0);
+  assert.deepEqual(off.statuses, []);
+});
+
 test("a key with a record: one sibling link line, the index entry and the embed, no Jira call (kvl7.14)", async () => {
   const e = embedEnv({ names: { "g-AB-1": "First" } });
+  e.p.cfg = { ...e.p.cfg, level: "extended" };
   await e.p.embedTicket("AB-1", { after: "L1" });
   assert.equal(e.jira.calls.length, 0);
   assert.equal(e.store.inserted.length, 1);
@@ -502,6 +744,7 @@ test("a key with a record and an empty cache is fetched once and the line carrie
 
 test("an empty tracked line is filled with the link, indexed and embedded (kvl7.14)", async () => {
   const e = embedEnv({ lines: { L1: [] } });
+  e.p.cfg = { ...e.p.cfg, level: "extended" };
   await e.p.embedTicket("AB-1", { fill: "L1" });
   assert.equal(e.store.inserted.length, 0);
   assert.equal(e.replaced[0].line, "L1");
@@ -645,6 +888,7 @@ test("level: a row below the asked level is refetched at it and pinned; others a
 
 test("embeds off: the link is written, nothing is embedded, one status line says so (kvl7.14)", async () => {
   const e = embedEnv({ seed: { tickets: [{ key: "AB-1", hash: "h" }], embedsOff: true } });
+  e.p.cfg = { ...e.p.cfg, level: "extended" };
   await e.p.embedTicket("AB-1", { after: "L1" });
   assert.equal(e.store.inserted.length, 1);
   assert.equal(e.store.ensured.length, 0);
@@ -653,6 +897,7 @@ test("embeds off: the link is written, nothing is embedded, one status line says
 
 test("two runs in a row: the transclusion child's created event leaves the entry on the link line (kvl7.14 F3)", async () => {
   const e = embedEnv();
+  e.p.cfg = { ...e.p.cfg, level: "extended" };
   e.fire("lineitem.updated");
   await e.p.openEmbedDropdown();
   e.dropdowns[0].o.options[0].onSelected();
@@ -732,11 +977,19 @@ test("a !jira line in a hidden collection runs no command (kvl7.40)", async () =
   assert.equal(e.calls.length, 1);
 });
 
+test("!jira KEY accepts any prefix of a level word and passes the full level name on", async () => {
+  for (const [word, level] of [["m", "minimal"], ["e", "extended"], ["c", "complete"], ["ext", "extended"], ["comp", "complete"]]) {
+    const e = commandEnv(`!jira ABC-123 ${word}`);
+    await e.enter();
+    assert.deepEqual(e.calls, [["ABC-123", { fill: "L1" }, level]], word);
+  }
+});
+
 test("any other shape of !jira writes one status line and no embed (kvl7.18)", async () => {
-  for (const text of ["!jira", "!jira abc-1", "!jira not a key", "!jira ABC-123 full", "!jira ABC-123 Complete", "!jira ABC-123 complete x", "!jira ABC-123 ABC-124"]) {
+  for (const text of ["!jira", "!jira abc-1", "!jira not a key", "!jira ABC-123 full", "!jira ABC-123 Complete", "!jira ABC-123 x", "!jira ABC-123 complete x", "!jira ABC-123 ABC-124"]) {
     const e = commandEnv(text);
     await e.enter();
-    assert.deepEqual(e.statuses, ["Jira: use !jira KEY [minimal|extended|complete]"], text);
+    assert.deepEqual(e.statuses, ["Jira: use !jira KEY [minimal|extended|complete] (or m, e, c)"], text);
     assert.deepEqual(e.calls, [], text);
     noWrite(e);
   }
@@ -903,6 +1156,11 @@ test("the first word of !jira-jql is the level only when it is one; a JQL that e
     ["!jira-jql complete project = ABC", "complete", "project = ABC"],
     ["!jira-jql  minimal   project = ABC  AND  x", "minimal", "project = ABC  AND  x"],
     ["!jira-jql status = complete", "default", "status = complete"],
+    ["!jira-jql e project = ABC", "extended", "project = ABC"],
+    ["!jira-jql c project = ABC", "complete", "project = ABC"],
+    ["!jira-jql m project = ABC", "minimal", "project = ABC"],
+    ["!jira-jql d project = ABC", "default", "project = ABC"],
+    ["!jira-jql project = ABC", "default", "project = ABC"],
   ]) {
     const e = jqlEnv(text);
     await e.enter();

@@ -72,3 +72,8 @@ export function identityChanged(stored, site, token, cloudId) {
 
 /** The one status line both Clear token routes report (thymer-jira-ybr). */
 export const CLEARED_MSG = "Token cleared on this device.";
+/**
+ * What a status message says about Jira, which the bar icon follows: "ok" the ticket icon, "problem"
+ * the warning icon, "keep" leaves icon and tooltip as they are (a hint or a progress cue says nothing about health).
+ * @typedef {"ok" | "problem" | "keep"} StatusTone
+ */

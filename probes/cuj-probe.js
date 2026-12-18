@@ -12,12 +12,22 @@ try {
     // Count the marked collections BEFORE orig.call(this) starts openStore's scan, so the count
     // reflects what existed before this run pushed anything. The runner refuses workspaces where
     // that count is above 0: cleanup() below would otherwise trash the real plugin's data (jhk.4).
-    window.__cujPreexisting ??= this.data.getAllCollections().then((cols) => cols.filter((c) => { const k = c.getConfiguration()?.custom ?? {}; return k.jira_data === true || k.jira_tickets === true; }).length);
+    window.__cujPreexisting ??= this.data.getAllCollections().then((cols) => cols.filter((c) => { const k = c.getConfiguration()?.custom ?? {}; return k.jira_cuj_data === true || k.jira_cuj_tickets === true; }).length);
     // A workspace with data, or a count that failed, never loads the plugin: it would adopt those collections and could write to them (jhk.88).
     return window.__cujPreexisting.then((n) => { if (n === 0 && !this.unloaded) return orig.call(this); });
   };
 } catch (e) {
   window.__cujWrapError = String(e);
+}
+
+/** The record of one key in the hidden "Jira tickets" collections (matched by the Jira id suffix), or null. */
+async function findTicket(key) {
+  const cols = await window.__cujSelf.data.getAllCollections();
+  /** @type {any} */ let rec = null;
+  for (const col of cols.filter((c) => c.getConfiguration()?.custom?.jira_cuj_tickets === true)) {
+    rec = (await col.getAllRecords()).find((r) => (r.prop("Jira id")?.text() ?? "").endsWith(`/${key}`)) ?? rec;
+  }
+  return rec;
 }
 
 window.__cuj = {
@@ -82,7 +92,7 @@ window.__cuj = {
   async jiraState() {
     const cols = await window.__cujSelf.data.getAllCollections();
     /** @type {any} */ const out = { round: null, reconciled: null, watermarks: {}, linkCount: 0, linkTitles: {} };
-    for (const dataCol of cols.filter((c) => c.getConfiguration()?.custom?.jira_data === true)) {
+    for (const dataCol of cols.filter((c) => c.getConfiguration()?.custom?.jira_cuj_data === true)) {
       for (const rec of await dataCol.getAllRecords()) {
         for (const line of await rec.getLineItems(false)) {
           const props = line.props ?? {};
@@ -112,7 +122,7 @@ window.__cuj = {
   async rewind({ roundAgoMs, reconciledAgoMs }) {
     const cols = await window.__cujSelf.data.getAllCollections();
     let touched = false;
-    for (const dataCol of cols.filter((c) => c.getConfiguration()?.custom?.jira_data === true)) {
+    for (const dataCol of cols.filter((c) => c.getConfiguration()?.custom?.jira_cuj_data === true)) {
       for (const rec of await dataCol.getAllRecords()) {
         for (const line of await rec.getLineItems(false)) {
           const props = line.props ?? {};
@@ -124,66 +134,41 @@ window.__cuj = {
     return touched;
   },
 
-  /** The records of one collection with their Jira properties. */
-  async collectionRecords(colGuid) {
-    const col = (await window.__cujSelf.data.getAllCollections()).find((c) => c.getGuid() === colGuid);
-    if (!col) return null;
-    /** @type {any[]} */ const out = [];
-    for (const rec of await col.getAllRecords()) {
-      /** @type {Record<string, any>} */ const props = {};
-      for (const [name, read] of [["Key", (p) => p.text()], ["Jira hash", (p) => p.text()], ["Jira state", (p) => p.choiceLabel()], ["Status", (p) => p.choiceLabel()]]) {
-        const p = rec.prop(name);
-        if (p) props[name] = read(p);
-      }
-      const lines = await rec.getLineItems(false);
-      out.push({ name: rec.getName(), guid: rec.guid, props, lineCount: lines.length });
-    }
-    return out;
-  },
-
-  /** Empties the stored content hash of one ticket record (jhk.18): plan() skips an issue whose
-   * fetched hash equals "Jira hash", so a second round on an unchanged issue never reaches the
-   * rewrite path unless this runs first. Label lookup mirrors src/store.js propName (id, fallback). */
-  async clearHash(colGuid, key) {
-    const col = (await window.__cujSelf.data.getAllCollections()).find((c) => c.getGuid() === colGuid);
-    if (!col) return null;
-    const conf = col.getConfiguration() ?? {};
-    const labelOf = (id, fallback) => (conf.fields ?? []).find((f) => f.id === id)?.label || fallback;
-    for (const rec of await col.getAllRecords()) {
-      const keyProp = rec.prop(labelOf("key", "Key"));
-      if ((keyProp?.text() ?? rec.getName()) !== key) continue;
-      rec.prop(labelOf("jira_hash", "Jira hash"))?.set("");
-      return true;
-    }
-    return null;
-  },
-
   /** The ticket record of one key, on any site, in any hidden "Jira tickets" collection: its stored stamp and the text of every body line. */
   async ticketRecord(key) {
-    const cols = await window.__cujSelf.data.getAllCollections();
-    /** @type {any} */ let rec = null;
-    for (const col of cols.filter((c) => c.getConfiguration()?.custom?.jira_tickets === true)) {
-      rec = (await col.getAllRecords()).find((r) => (r.prop("Jira id")?.text() ?? "").endsWith(`/${key}`)) ?? rec;
-    }
+    const rec = await findTicket(key);
     if (!rec) return null;
     const lines = await rec.getLineItems(false);
     return { guid: rec.guid, hash: rec.prop("Jira hash")?.text() ?? "", texts: lines.map((l) => (l.segments ?? []).map((s) => (typeof s.text === "string" ? s.text : JSON.stringify(s.text))).join("")).filter(Boolean) };
   },
 
+  /** Empties the stored content hash of one ticket record: plan() skips an issue whose fetched
+   * hash equals "Jira hash", so a second round on an unchanged issue never reaches the rewrite
+   * path unless this runs first. */
+  async clearTicketHash(key) {
+    const rec = await findTicket(key);
+    if (!rec) return null;
+    rec.prop("Jira hash")?.set("");
+    return true;
+  },
+
+
   /** Trashes the collections setup() created (by GUID) and the hidden data and tickets collections by their
-   * markers via the app's own trashPlugin() (recoverable from Thymer Trash). Markers alone do NOT prove harness
-   * ownership: a workspace with the real plugin installed carries jira_data/jira_tickets too, so
-   * run-cuj.mjs must refuse such workspaces first (window.__cujPreexisting) — this trashes every
-   * marked collection it sees. Nothing is renamed and no marker is cleared: those writes once
-   * triggered a reload storm that multiplied the collections (thymer-jira-k43). */
+   * markers via the app's own trashPlugin() (recoverable from Thymer Trash). The bundle under test is built
+   * with harness-only markers (jira_cuj_data/jira_cuj_tickets, see harnessBundle in page.mjs), so the
+   * installed plugin's jira_data/jira_tickets collections are never counted or trashed. Nothing is renamed and
+   * no marker is cleared: those writes once triggered a reload storm that multiplied the collections
+   * (thymer-jira-k43). */
   async cleanup() {
     const ui = window.__cujSelf.ui;
     if (window.__cujPanel) { try { ui.closePanel(window.__cujPanel); } catch { /* already gone */ } window.__cujPanel = null; } // closePanel(handle) removes synchronously (verified live)
+    // A live store sees its data collection trashed and makes a new one (seen live), so the hosted plugin stops first.
+    try { window.__cujSelf.onUnload?.(); } catch { /* cleanup still trashes */ }
     const cols = await window.__cujSelf.data.getAllCollections();
     /** @type {string[]} */ const out = [];
     for (const c of cols) {
       const custom = c.getConfiguration()?.custom ?? {};
-      if (!window.__cujCreated?.includes(c.getGuid()) && custom.jira_data !== true && custom.jira_tickets !== true) continue;
+      if (!window.__cujCreated?.includes(c.getGuid()) && custom.jira_cuj_data !== true && custom.jira_cuj_tickets !== true) continue;
       try {
         const v = c.trashPlugin(); // fire-and-forget swallowed rejections: runs 2-4 logged "trashed" for collections that stayed alive
         if (v && typeof v.then === "function") await v;

@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { HOST_GUID, WS_GUID, connect, probeEnv, requireThymerIds, restore, revision, snapshot } from './page.mjs';
+import { keyRedactor } from './fixture-keys.mjs';
 import { scrub } from './scrub.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -99,7 +100,9 @@ runAfterSnapshot: try {
 			const fixtures = await evaluate('window.__stage0.fixtureIssues ?? []');
 			const issues = fixtures.result.value ?? [];
 			fs.mkdirSync(path.join(ROOT, 'test', 'fixtures'), { recursive: true });
-			for (const issue of issues) {
+			const redact = keyRedactor(); // placeholder project keys before any name or body is written
+			for (const raw of issues) {
+				const issue = redact(raw);
 				const file = path.join(ROOT, 'test', 'fixtures', `issue-${issue.key}.json`);
 				fs.writeFileSync(file, JSON.stringify(scrub(issue), null, 2) + '\n');
 				console.log(`  fixture: ${path.relative(ROOT, file)}`);

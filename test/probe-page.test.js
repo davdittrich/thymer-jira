@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { HOST_GUID, WS_GUID, connect, probeEnv, recordRow, requireThymerIds, restore, snapshot, thymerPage, tokenOf } from "../probes/page.mjs";
+import { HOST_GUID, WS_GUID, connect, harnessBundle, probeEnv, recordRow, requireThymerIds, restore, snapshot, thymerPage, tokenOf } from "../probes/page.mjs";
 
 const HOST = "example.thymer.com";
 const ORIGIN = `https://${HOST}`;
@@ -120,4 +120,11 @@ test("connect() prints the hint and exits 2 when CDP rejects (kvl7.46)", async (
   const client = { ok: true };
   const got = await connect(async ({ target }) => { assert.equal(target([page("https://evil.example/")]), undefined); return client; }, { port: 1 }, exit);
   assert.equal(got, client);
+});
+
+test("harnessBundle swaps each real marker literal once and refuses any other count", () => {
+  const src = 'const A = "jira_data"; const B = "jira_tickets"; // keep jira_data in comments';
+  assert.equal(harnessBundle(src), 'const A = "jira_cuj_data"; const B = "jira_cuj_tickets"; // keep jira_data in comments');
+  assert.throws(() => harnessBundle('const B = "jira_tickets";'), /jira_data/);
+  assert.throws(() => harnessBundle('const A = "jira_data"; const B = "jira_tickets";\nx("jira_tickets");'), /jira_tickets/);
 });

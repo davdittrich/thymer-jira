@@ -124,3 +124,20 @@ export function recordRow(doc, name, platform, line) {
   }
   return rows.join("\n");
 }
+
+/**
+ * The dist bundle with the harness-owned collection markers. The installed plugin keeps jira_data/jira_tickets,
+ * so a run that shared them would count and trash the owner's data. Each literal must occur once (the constants
+ * in src/store.js): a renamed constant fails the run instead of sharing the real markers.
+ * @param {string} src
+ */
+export function harnessBundle(src) {
+  let out = src;
+  for (const [real, own] of [["jira_data", "jira_cuj_data"], ["jira_tickets", "jira_cuj_tickets"]]) {
+    const lit = `"${real}"`;
+    const n = out.split(lit).length - 1;
+    if (n !== 1) throw new Error(`dist/plugin.js holds ${n} ${lit} literals, expected 1`);
+    out = out.replace(lit, `"${own}"`);
+  }
+  return out;
+}

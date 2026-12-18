@@ -17,7 +17,8 @@ It reads Jira and never writes to it. It has three functions:
     plugin updates that text when the ticket changes.
 2.  **Queries.** The user puts a JQL query on a note. The plugin lists the
     matching tickets in that note: one link line per ticket, in query order,
-    with the record of the ticket embedded below the line.
+    with the record of the ticket embedded below the line at level extended or
+    complete (minimal shows the link line only).
 3.  **Sync.** The plugin keeps those tickets in step with Jira, one way only.
     Jira changes reach Thymer. Thymer changes never reach Jira.
 
@@ -677,6 +678,17 @@ open at load. A round shows "refreshing…" while it runs (e2d).
     child stays, a transclusion of a record that is no ticket too. A new result
     line gets its embed in the same write. The same function writes the embed of
     the command Embed ticket… and of `!jira`.
+*   **Minimal shows no card.** `showsCard(level)` in `issue.js` is the one level
+    rule: false at minimal only. A target that resolves to minimal passes
+    `recordGuid: null` for every entry, and `embeds.ensure(line, null)` deletes
+    the ticket embeds of the line, keeps every other child and creates
+    nothing. `results.write` calls it only for a kept line whose region snapshot
+    shows a ticket embed, so a new line or one without an embed costs no read. An entry with
+    no `recordGuid` (`undefined`) leaves the children alone. The hidden ticket
+    record is still written and refreshed at minimal: link titles and the link
+    index need it. `embedTicket` and `!jira` write no embed, and give no "embeds are
+    off" notice, when the effective level (the pin or the config default) is
+    minimal. A link line written earlier keeps its embed; no round revisits it.
 *   **Why a native embed.** A `ref` segment does not render as a transclusion
     (row "kvl7 embeds of a record in a hidden collection"). Thymer builds its
     own embeds with `props.itemref`, and such an embed shows the whole record
@@ -774,12 +786,16 @@ with "!".
         registry. They stay until a reload of that plugin or of the window
         replaces them. The Jira commands and writer return at once after unload.
 *   **`!jira KEY [minimal|extended|complete]`.** With the key alone, the ticket
-    embeds at the default level and sets no pin. With a level, the ticket pins
+    embeds at the default level and sets no pin (no card at minimal). With a level, the ticket pins
     that level (see "Links"), and a stored row of a lower level is fetched again
-    at it. The line becomes the link line, as in Embed ticket…. Any other shape
+    at it. The line becomes the link line, as in Embed ticket…. The word may be
+    any non-empty prefix of a name (`m`, `e`, `c`, `ext`); `levelFromWord` in
+    `src/issue.js` owns the match and the full name goes on. Any other shape
     gives one status line and writes nothing.
 *   **`!jira-jql [level] <JQL>`.** The first word is the level only when it is a
-    query level, so a JQL that ends in a level word keeps it. The line becomes
+    query level or a prefix of one (`d`, `m`, `e`, `c`), so a JQL that ends in a
+    level word keeps it. A JQL whose first word is such a prefix reads as a
+    level; real JQL has an operator after its first word. The line becomes
     one `code` segment `jira-jql <args>`, so the command never fires again and
     Paste never converts it. The query is saved as the target of that note: one
     query per note. A repeat replaces the query and keeps its `id`, and another
@@ -851,7 +867,7 @@ page without an `issues` array or with an issue without a key, or a
 `/myself` reply without `accountId`),
 `cloud-id` (`tenant_info` lookup failed, or a cloud ID of `.` or `..`). `plugin.js` shows the class as one status bar
 message (`addStatusBarItem`, `thymer-types.d.ts:4435`) with the action that
-fixes it. `authHalt` is per-device in-memory state: an `auth` failure halts all
+fixes it. The message shows in the label for 8 seconds, then only the icon stays; the tooltip keeps the full text. `authHalt` is per-device in-memory state: an `auth` failure halts all
 refreshes until a new token is saved or passes `Test connection`. No error path
 writes to a record or a link.
 
@@ -1300,7 +1316,7 @@ build and returns to this design.
 *   **Type / Scope**: install-from-URL manifest.
 *   **Proposed Changes**: as `../thymer-languagetool/thymer-plugin.json`, with
     `id: "davdittrich.jira"`, `name: "Jira"`, `type: "global"`, `description`,
-    `version: "0.1.0"`, and `files: { config: "plugin.json", js: "dist/plugin.js" }`.
+    `version: "0.2.0"`, and `files: { config: "plugin.json", js: "dist/plugin.js" }`.
     No CSS file.
 
 #### 10. `src/jira.js` (Create)
@@ -1493,7 +1509,7 @@ build and returns to this design.
             list it, so the store keeps a set of trashed GUIDs and never maps
             them (`src/store.js:197`).
     *   `results`: `read(note)` and `write(note, entries)`. The rules are in
-        "Result notes". `embeds`: `ok()` and `ensure(line, record, note?, held?)`.
+        "Result notes". `embeds`: `ok()` and `ensure(line, record | null, note?, held?)`.
         The rules are in "Embeds".
     *   `off()` removes every listener that `openStore` registered.
 
@@ -1596,7 +1612,13 @@ build and returns to this design.
         configuration.
     *   Status bar: idle with the time of the last refresh, or the message of the
         last error kind formatted by `describe(err)`, with the action that
-        fixes it.
+        fixes it. `setStatus` is the one writer of the item. The text shows in
+        full for 8 seconds, then the label shrinks to nothing and the icon
+        stays, so the item takes little room. The caller names a tone. With
+        `ok` the icon is the ticket, with `problem` (the default) a warning
+        triangle, until the next call; each also sets the tooltip to the full
+        text. With `keep` (a usage hint, a progress cue) only the label
+        changes: icon and tooltip stay as they were.
 
 #### 17. `dist/plugin.js` (Create, generated)
 

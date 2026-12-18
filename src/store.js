@@ -127,7 +127,9 @@ function pluginRegion(all, recordGuid) {
   /** @type {Set<string>} */ const roots = cut < 0 ? new Set() : new Set(topLevel.slice(cut).map((i) => i.guid));
   /** True when `i` is the marker, follows it at top level, or hangs below either. @param {any} i */
   const inRegion = (i) => roots.has(i.guid) || ancestorsOf(i, byGuid).some((a) => roots.has(a.guid));
-  return { own, byGuid, topLevel, cut, marker: cut < 0 ? null : topLevel[cut], roots, inRegion };
+  /** The direct transclusion children of a line of this snapshot: the one place that spells "embed child of a line". @param {string} lineGuid */
+  const embedsOf = (lineGuid) => own.filter((i) => (i.parent_guid ?? "") === lineGuid && i.type === "transclusion");
+  return { own, byGuid, topLevel, cut, marker: cut < 0 ? null : topLevel[cut], roots, inRegion, embedsOf };
 }
 
 /**
@@ -892,7 +894,7 @@ export async function openStore(data, events, deps) {
    */
   const resultLines = (region) => (region.cut < 0 ? [] : region.topLevel.slice(region.cut + 1).filter((i) => i.props?.[RESULT_META] != null));
 
-  /** @typedef {{ key: string, url: string, title?: string, recordGuid?: string }} ResultEntry */
+  /** @typedef {{ key: string, url: string, title?: string, recordGuid?: string | null }} ResultEntry */
 
   // ------------------------------------------------------------- embeds
 
@@ -933,9 +935,10 @@ export async function openStore(data, events, deps) {
      * exactly one has `props.itemref === recordGuid` (made as the first child when missing); a duplicate
      * and a child that embeds another ticket record go, through deleteSubtrees. Every other child stays,
      * a transclusion of a non-ticket record included. Only own lines are read (pluginRegion): the lines
-     * of an embedded record that a note read lists are never candidates. No-op returning false with
-     * embeds off, or when the line is not visible yet (the next write finds it).
-     * @param {string} lineGuid @param {string} recordGuid @param {string} [noteGuid] the note of the line; read from the line when absent
+     * of an embedded record that a note read lists are never candidates. A null `recordGuid` means the
+     * line shows no card (level minimal): every ticket-card child goes and none is made. No-op returning
+     * false with embeds off, or when the line is not visible yet (the next write finds it).
+     * @param {string} lineGuid @param {string | null} recordGuid @param {string} [noteGuid] the note of the line; read from the line when absent
      * @param {any} [held] the handle of a line the caller just made or read: a fresh line is not readable by guid yet, and the child goes below this handle
      * @returns {Promise<boolean>} true when the line holds the embed
      */
@@ -946,11 +949,11 @@ export async function openStore(data, events, deps) {
       if (!line || !rec) return false;
       const region = pluginRegion(await rec.getLineItems(false), rec.guid);
       const ticketGuids = new Set(ids.values());
-      const children = region.own.filter((i) => (i.parent_guid ?? "") === lineGuid && i.type === "transclusion");
+      const children = region.embedsOf(lineGuid);
       const [keep, ...dupes] = children.filter((i) => i.props?.itemref === recordGuid);
       const stale = children.filter((i) => i.props?.itemref !== recordGuid && ticketGuids.has(i.props?.itemref));
       // Insert first, delete after: a failed create keeps the old embed.
-      if (!keep && !(await rec.createLineItem(line, null, "transclusion", null, { itemref: recordGuid }))) throw new Error(`the embed line below ${lineGuid} was not created`);
+      if (recordGuid && !keep && !(await rec.createLineItem(line, null, "transclusion", null, { itemref: recordGuid }))) throw new Error(`the embed line below ${lineGuid} was not created`);
       await deleteSubtrees([...dupes, ...stale], region.byGuid);
       return true;
     },
@@ -1022,7 +1025,14 @@ export async function openStore(data, events, deps) {
         prev = line;
         lineOf.set(key, line);
       }
-      for (const [key, e] of want) if (e.recordGuid) await embeds.ensure(lineOf.get(key).guid, e.recordGuid, noteGuid, lineOf.get(key));
+      // undefined: no ticket record known, the line's children stay. null: no card at this level; ensure runs only for a kept line whose snapshot shows a ticket card, so a new or card-free line costs no read.
+      const ticketGuids = new Set(ids.values());
+      for (const [key, e] of want) {
+        if (e.recordGuid === undefined) continue;
+        const line = lineOf.get(key);
+        if (e.recordGuid === null && !region.embedsOf(line.guid).some((i) => ticketGuids.has(i.props?.itemref))) continue;
+        await embeds.ensure(line.guid, e.recordGuid, noteGuid, line);
+      }
       if (doomed.length) {
         // The lines the snapshot held under a doomed one, mapped to a fresh read: only those still in the region go (by7.1).
         const doomedIds = new Set(doomed.map((l) => l.guid));

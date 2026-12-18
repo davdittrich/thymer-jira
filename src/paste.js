@@ -48,7 +48,7 @@ export const NOT_FOUND_TTL_MS = 600_000;
  * @property {() => Config} cfg the shared configuration
  * @property {Session} session this plugin's in-memory session
  * @property {(a: Auth) => Promise<Client>} connect a gateway client for the auth; plugin.js gives every client one shared pace (thymer-jira-o8i)
- * @property {(text: string) => void} setStatus writes the status bar
+ * @property {(text: string) => void} setStatus writes the status bar; every paste message is a problem or a hint of its own, so it passes no tone
  * @property {(e: unknown) => string} describe the one status-bar line per error, owned by plugin.js
  * @property {(lineGuid: string, restarts: number) => void} schedule re-runs one debounced paste; plugin.js owns the timers (thymer-jira-2on)
  * @property {() => boolean} siteMismatch true while the stored token belongs to a different site than the config (thymer-jira-60w)
