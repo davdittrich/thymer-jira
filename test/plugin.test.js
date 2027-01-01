@@ -5,7 +5,7 @@
 // fetch (F-21579abc7f, F-ddbe6526f0). Ticket jhk.15: the round wiring — the daily reconcile
 // threshold, the auth halt gate and the running flag — is covered here too.
 
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { clearAuth, readAuth, writeAuth } from "../src/device.js";
 import { readFileSync } from "node:fs";
@@ -19,13 +19,19 @@ const SITE = "exampleco.atlassian.net";
 /** @type {Map<string, string>} */ const mem = new Map();
 globalThis.localStorage = /** @type {any} */ ({ getItem: (/** @type {string} */ k) => mem.get(k) ?? null, setItem: (/** @type {string} */ k, /** @type {string} */ v) => void mem.set(k, String(v)), removeItem: (/** @type {string} */ k) => void mem.delete(k) });
 
-const { Plugin, readConfig } = await import("../plugin.js");
+const { Plugin, describe, readConfig } = await import("../plugin.js");
+const { runPaste } = await import("../src/paste.js");
+
+/** The mark a save leaves for the next instance; a window global, so no test may pass it on. */
+const FILL = Symbol.for("davdittrich.jira.fill");
+afterEach(() => { delete /** @type {any} */ (globalThis)[FILL]; });
 
 /** A Plugin as runRefresh sees it after onLoad: one target so the round actually queries, an open store, no status bar. @param {import("./fakes.js").StoreSeed} [seed] */
 function mkPlugin(seed = { notes: { n1: [] } }) {
   /** @type {any} */ const p = new Plugin();
   p.cfg = { site: SITE, template: "%key% %summary%", level: "minimal", targets: [{ id: "t1", jql: "project = PROJ", note: "n1", level: "minimal" }] };
   p.store = fakeStore(seed);
+  p.getGuid = () => "plugin-1";
   return p;
 }
 
@@ -151,7 +157,7 @@ test("a meta-only update or a hidden-collection line arms no paste timer (thymer
   /** @type {any} */ (store.lines).isHidden = (/** @type {string} */ g) => g === "hidden";
   p.store = store;
   /** @param {string} name @param {string} col @param {boolean} segs */
-  const fire = (name, col, segs) => { for (const fn of handlers[name]) fn({ collectionGuid: col, lineItemGuid: `${name}-${col}-${segs}`, source: { isLocal: true }, hasSegments: () => segs }); };
+  const fire = (name, col, segs) => { for (const fn of handlers[name]) fn({ collectionGuid: col, lineItemGuid: `${name}-${col}-${segs}`, source: { isLocal: true }, hasSegments: () => segs, getSegments: () => [] }); };
   fire("lineitem.updated", "normal", false);
   fire("lineitem.updated", "hidden", true);
   fire("lineitem.created", "hidden", false);
@@ -167,16 +173,19 @@ test("a storage error at load does not stop the plugin from loading (frm)", () =
   globalThis.localStorage.setItem = () => { throw new Error("quota"); };
   /** @type {any} */ const p = new Plugin();
   let commands = 0;
+  /** @type {string[]} */ const labels = [];
   try {
     p.getGuid = () => "plug-1";
     p.getWorkspaceGuid = () => "ws1";
     p.getConfiguration = () => ({ custom: { site: SITE } });
-    p.ui = { addStatusBarItem: () => ({ remove() {}, setLabel() {}, setTooltip() {}, setIcon() {} }), registerCustomPanelType() {}, addCommandPaletteCommand: () => (commands++, { remove() {} }), getActivePanel: () => null };
+    p.ui = { addStatusBarItem: () => ({ remove() {}, setLabel() {}, setTooltip() {}, setIcon() {} }), registerCustomPanelType() {}, addCommandPaletteCommand: (/** @type {any} */ o) => (commands++, labels.push(o.label), { remove() {} }), getActivePanel: () => null };
     p.events = { on: () => "id", off() {} };
     p.data = {};
     p.onLoad();
   } finally { globalThis.localStorage.setItem = realSet; p.onUnload(); }
   assert.equal(commands, 6);
+  assert.ok(labels.includes("Jira: Add a query…"), "the command that opens the query settings is named for adding a query");
+  assert.ok(!labels.includes("Jira: Import JQL…"), "the old name is gone");
 });
 
 // ---------------------------------------------------------------- the status bar item flashes, then shrinks to its icon
@@ -280,8 +289,8 @@ test("a usage hint or guidance message leaves the icon as it was (statusbar)", a
   const cases = [];
   const { p, calls } = barEnv();
   p.store = fakeStore({ notes: { n1: [] } });
-  cases.push(["!jira with a bad key", () => p.jiraCommand("not a key", "L1")]);
-  cases.push(["!jira-jql with no query", () => p.jqlCommand("", { guid: "L1", record: { guid: "n1" } })]);
+  cases.push(["!jira with a bad key", () => p.jiraCommand("not a key", /** @type {any} */ ({ guid: "L1", segments: [] }))]);
+  cases.push(["!jira-jql with no query", () => p.jqlCommand("", { guid: "L1", record: { guid: "n1" }, segments: [] })]);
   cases.push(["Embed ticket with no edit", () => p.openEmbedDropdown()]);
   for (const first of ["Jira: token rejected", "ticket"]) {
     for (const [name, run] of cases) {
@@ -303,7 +312,7 @@ test("embedTicket with a text that is no issue key leaves the icon as it was (st
   p.cfg = { site: SITE, template: "%key%", level: "minimal", targets: [] };
   p.setStatus("Jira: token rejected");
   calls.length = 0;
-  await p.embedTicket("bad key", { fill: "L1" });
+  await p.embedTicket("bad key", { fill: "L1", seen: [] });
   assert.deepEqual(calls.filter(([m]) => m !== "label"), []);
   p.onUnload();
 });
@@ -366,7 +375,7 @@ test("a manual refresh during a running round says so (e2d)", async () => {
 });
 
 test("a manual refresh blocked by a running round leaves the icon as it was (statusbar)", async () => {
-  writeAuth({ site: SITE, token: "[REDACTED:API key param]", cloudId: "cloud-1" });
+  writeAuth({ site: SITE, token: "tok-1", cloudId: "cloud-1" });
   const { p, calls } = barEnv();
   p.cfg = mkPlugin().cfg;
   p.store = fakeStore({ notes: { n1: [] } });
@@ -379,8 +388,27 @@ test("a manual refresh blocked by a running round leaves the icon as it was (sta
   p.onUnload();
 });
 
+test("a token stored before Save, with no site saved: Refresh now sends no request, writes nothing and says why (thymer-jira-yqb0)", async () => {
+  writeAuth({ site: SITE, token: "tok-1", cloudId: "cloud-1" });
+  const p = mkPlugin();
+  p.cfg = { ...p.cfg, site: "" };
+  /** @type {string[]} */ const statuses = [];
+  p.setStatus = (/** @type {string} */ t) => statuses.push(t);
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  /** @type {any} */ (globalThis).fetch = async () => { calls++; return okEmpty(); };
+  try {
+    await p.runRefresh(true);
+  } finally { globalThis.fetch = realFetch; }
+  assert.equal(calls, 0, "no gateway request without a saved site");
+  assert.deepEqual(p.store.log, [], "no record or note was written");
+  assert.deepEqual(p.store.writes, { upserts: 0, rewrites: 0, results: 0, adds: 0 });
+  assert.match(String(statuses.at(-1)), /no site is saved — open Jira settings and select Save/);
+  assert.equal(p.initialStatus().text, "Jira: no site is saved — open Jira settings and select Save.");
+});
+
 test("a blocked manual refresh other than a running round is a problem (statusbar)", async () => {
-  writeAuth({ site: SITE, token: "[REDACTED:API key param]", cloudId: "cloud-1" });
+  writeAuth({ site: SITE, token: "tok-1", cloudId: "cloud-1" });
   const p = mkPlugin();
   p.session.authHalt = true;
   /** @type {Array<[string, string | undefined]>} */ const statuses = [];
@@ -392,7 +420,7 @@ test("a blocked manual refresh other than a running round is a problem (statusba
 });
 
 test("a round starting over a warning keeps the warning until its outcome (statusbar)", async () => {
-  writeAuth({ site: SITE, token: "[REDACTED:API key param]", cloudId: "cloud-1" });
+  writeAuth({ site: SITE, token: "tok-1", cloudId: "cloud-1" });
   const { p, calls } = barEnv();
   p.cfg = mkPlugin().cfg;
   p.store = fakeStore({ notes: { n1: [] } });
@@ -409,7 +437,7 @@ test("a round starting over a warning keeps the warning until its outcome (statu
 });
 
 test("a round that starts clean and fails ends with the warning (statusbar)", async () => {
-  writeAuth({ site: SITE, token: "[REDACTED:API key param]", cloudId: "cloud-1" });
+  writeAuth({ site: SITE, token: "tok-1", cloudId: "cloud-1" });
   const { p, calls } = barEnv();
   p.cfg = mkPlugin().cfg;
   p.store = fakeStore({ notes: { n1: [] } });
@@ -434,7 +462,7 @@ test("readConfig drops a stored collection and keeps note and a default level (k
     { id: "a", jql: "project = A", collection: "col1", note: "n1", level: "default" },
     { jql: "project = B", level: "bogus" },
   ] } }));
-  assert.deepEqual(cfg.targets[0], { id: "a", jql: "project = A", note: "n1", level: "default" });
+  assert.deepEqual(cfg.targets[0], { id: "a", jql: "project = A", note: "n1", level: "default", form: "list" });
   assert.equal("collection" in cfg.targets[0], false);
   assert.equal(cfg.targets[1].note, "");
   assert.equal(cfg.targets[1].level, "default"); // an unknown level falls back to the global default
@@ -550,7 +578,7 @@ const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
  * and embed writes. `lines` maps line guids to the segments readSegments answers.
  * @param {{ seed?: import("./fakes.js").StoreSeed, lines?: Record<string, any[]>, names?: Record<string, string>, site?: string, element?: any, jira?: ReturnType<typeof fakeJira>, taken?: boolean | string[], record?: string, cached?: boolean }} [o] `taken`: another plugin already holds the name jira; `record`: the note every line belongs to; `cached: false` leaves the issue cache empty (default: every seeded ticket is cached, as after a round)
  */
-function embedEnv({ seed = { tickets: [{ key: "AB-1", hash: "h" }] }, lines = { L1: [{ type: "text", text: "typed" }] }, names = {}, site = SITE, element = {}, jira = fakeJira({ respond: (jql) => ({ issues: jql.includes("NEW-1") ? [mkIssue("NEW-1")] : [] }) }), taken = false, record = "n1", cached = true } = {}) {
+function embedEnv({ seed = { tickets: [{ key: "AB-1", hash: "h" }] }, lines = { L1: [{ type: "text", text: "typed" }] }, names = {}, site = SITE, element = {}, jira = fakeJira({ respond: (jql) => ({ issues: ["AB-1", "NEW-1"].filter((k) => jql.includes(k)).map((k) => mkIssue(k)) }) }), taken = false, record = "n1", cached = true } = {}) {
   delete /** @type {any} */ (globalThis)[Symbol.for("thymer.lineCommands")]; // one registry per environment (kvl7.18)
   if (taken) {
     const other = createLineCommands({ events: /** @type {any} */ ({ on: () => 1, off() {} }), ui: /** @type {any} */ ({}), data: /** @type {any} */ ({}), plugin: "other-plugin", workspace: "ws1", write: async () => true });
@@ -584,13 +612,17 @@ function embedEnv({ seed = { tickets: [{ key: "AB-1", hash: "h" }] }, lines = { 
   if (cached) for (const t of seed.tickets ?? []) p.session.issueCache.set(t.key, mkIssue(t.key));
   /** @type {any[]} */ const replaced = [];
   /** @type {any} */ (store.lines).readSegments = async (/** @type {string} */ g) => lines[g] ?? store.inserted.find((i) => i.guid === g)?.segments ?? null;
-  /** @type {any} */ (store.lines).replaceSegments = async (/** @type {string} */ g, /** @type {any} */ segs) => (replaced.push({ line: g, segs }), true);
+  const compare = store.lines.replaceSegments;
+  /** @type {any} */ (store.lines).replaceSegments = async (/** @type {string} */ g, /** @type {any} */ segs, /** @type {any[]} */ expected) => (await compare(g, segs, expected)) && (replaced.push({ line: g, segs }), true);
   p.owner = () => ({ buildJira: async () => jira });
   writeAuth({ site: SITE, token: "tok-1", cloudId: "cloud-1" });
   /** A local event of the active note by default. @param {string} name @param {Record<string, any>} [over] */
-  const fire = (name, over = {}) => Promise.all(handlers[name].map((fn) => fn({ collectionGuid: "c1", recordGuid: record, lineItemGuid: "L1", type: "text", source: { isLocal: true }, hasSegments: () => true, ...over })));
+  const fire = (name, over = {}) => Promise.all(handlers[name].map((fn) => fn({ collectionGuid: "c1", recordGuid: record, lineItemGuid: "L1", type: "text", source: { isLocal: true }, hasSegments: () => true, getSegments: () => [], ...over })));
   return { p, store, jira, handlers, cmds, dropdowns, statuses, replaced, fire };
 }
+
+/** The status lines without the progress lines of embedTicket. @param {{ statuses: string[] }} e */
+const said = (e) => e.statuses.filter((t) => !/^Jira: (fetching \S+…|\S+ embedded\.)$/.test(t));
 
 const noWrite = (/** @type {ReturnType<typeof embedEnv>} */ e) => assert.deepEqual([e.store.inserted.length, e.replaced.length, e.store.writes.adds, e.store.ensured.length], [0, 0, 0, 0], "no write");
 
@@ -681,7 +713,7 @@ test("picking a key passes no level and the place the tracked line gives (kvl7.1
   e.fire("lineitem.updated", { lineItemGuid: "L2" });
   await e.p.openEmbedDropdown();
   e.dropdowns[1].o.options[0].onSelected();
-  assert.deepEqual(calls, [["AB-1", { after: "L1" }], ["AB-1", { fill: "L2" }]], "no level argument; a line with no text is filled");
+  assert.deepEqual(calls, [["AB-1", { after: "L1" }], ["AB-1", { fill: "L2", seen: [] }]], "no level argument; a line with no text is filled");
   assert.equal(e.dropdowns[0].destroyed, true, "a pick destroys its list");
 });
 
@@ -690,7 +722,7 @@ test("at minimal, pinned or by the config default, the link line is written and 
   await none.p.embedTicket("AB-1", { after: "L1" }); // the config level is minimal
   assert.equal(none.store.inserted.length, 1);
   assert.equal(none.store.ensured.length, 0, "default level minimal");
-  assert.deepEqual(none.statuses, [], "no 'embeds are off' status either");
+  assert.deepEqual(said(none), [], "no 'embeds are off' status either");
   const pinned = embedEnv({ seed: { tickets: [{ key: "AB-1", ...readStamp(owned("minimal", mkIssue("AB-1")).stamp) }] } }); // a row at minimal: a pin to minimal needs no refetch
   pinned.p.cfg = { ...pinned.p.cfg, level: "extended" };
   await pinned.p.embedTicket("AB-1", { after: "L1" }, "minimal");
@@ -698,7 +730,7 @@ test("at minimal, pinned or by the config default, the link line is written and 
   assert.equal(pinned.store.ensured.length, 0, "a pinned minimal beats an extended default");
   const off = embedEnv({ seed: { tickets: [{ key: "AB-1", hash: "h" }], embedsOff: true } });
   await off.p.embedTicket("AB-1", { after: "L1" });
-  assert.deepEqual(off.statuses, []);
+  assert.deepEqual(said(off), []);
   const extended = embedEnv({ seed: { tickets: [{ key: "AB-1", ...readStamp(owned("extended", mkIssue("AB-1")).stamp) }] } });
   await extended.p.embedTicket("AB-1", { after: "L1" }, "extended");
   assert.equal(extended.store.ensured.length, 1);
@@ -706,19 +738,19 @@ test("at minimal, pinned or by the config default, the link line is written and 
 
 test("at minimal, filling a line removes a card already under it; with embeds off it makes no call", async () => {
   const fill = embedEnv({ lines: { L2: [] } }); // the config level is minimal
-  await fill.p.embedTicket("AB-1", { fill: "L2" });
+  await fill.p.embedTicket("AB-1", { fill: "L2", seen: [] });
   assert.deepEqual(fill.store.ensured.map((x) => [x.line, x.record]), [["L2", null]]);
   const off = embedEnv({ lines: { L2: [] }, seed: { tickets: [{ key: "AB-1", hash: "h" }], embedsOff: true } });
-  await off.p.embedTicket("AB-1", { fill: "L2" });
+  await off.p.embedTicket("AB-1", { fill: "L2", seen: [] });
   assert.equal(off.store.ensured.length, 0);
-  assert.deepEqual(off.statuses, []);
+  assert.deepEqual(said(off), []);
 });
 
-test("a key with a record: one sibling link line, the index entry and the embed, no Jira call (kvl7.14)", async () => {
+test("a key with a record: one sibling link line, the index entry and the embed, one fetch (kvl7.14, v1ja)", async () => {
   const e = embedEnv({ names: { "g-AB-1": "First" } });
   e.p.cfg = { ...e.p.cfg, level: "extended" };
   await e.p.embedTicket("AB-1", { after: "L1" });
-  assert.equal(e.jira.calls.length, 0);
+  assert.equal(e.jira.calls.filter((c) => c.jql === "key in (AB-1)").length, 1);
   assert.equal(e.store.inserted.length, 1);
   assert.equal(e.store.inserted[0].after, "L1");
   assert.deepEqual(e.store.inserted[0].segments, [{ type: "linkobj", text: { link: `https://${SITE}/browse/AB-1`, title: "AB-1 summary of AB-1" } }]);
@@ -742,10 +774,78 @@ test("a key with a record and an empty cache is fetched once and the line carrie
   assert.equal(e.store.links.get("new-1|AB-1")?.title, title);
 });
 
+test("Embed with an old cached issue fetches the key and writes the new title (v1ja)", async () => {
+  const fresh = mkIssue("AB-1", { updated: "2026-12-02T10:00:00.000+0000", fields: { summary: "NEW" } });
+  const e = embedEnv({ jira: fakeJira({ respond: () => ({ issues: [fresh] }) }) });
+  await e.p.embedTicket("AB-1", { after: "L1" });
+  assert.equal(e.store.inserted[0].segments[0].text.title, "AB-1 NEW");
+});
+
+test("Embed at a lower level never downgrades the stored ticket (v1ja)", async () => {
+  const issue = mkIssue("AB-1");
+  const e = embedEnv({ seed: { tickets: [{ key: "AB-1", ...readStamp(owned("complete", issue).stamp) }] }, jira: fakeJira({ respond: () => ({ issues: [issue] }) }) });
+  await e.p.embedTicket("AB-1", { after: "L1" }); // the config level is minimal
+  assert.ok(e.jira.calls.find((c) => c.jql === "key in (AB-1)")?.fields.includes("comment"), "asked at the stored level");
+  assert.equal(e.store.writes.upserts, 0, "an unchanged ticket is not written");
+});
+
+test("Embed that cannot fetch, or whose fetch fails, writes from the record and the cached issue; an auth failure halts (v1ja)", async () => {
+  const closed = embedEnv();
+  closed.p.session.localCooldownUntil = Date.now() + 60_000;
+  const busy = embedEnv();
+  busy.p.session.running = true;
+  const offline = embedEnv({ jira: fakeJira({ respond: () => { throw jiraErr("network"); } }) });
+  const unconnected = embedEnv();
+  unconnected.p.owner = () => ({ buildJira: async () => { throw jiraErr("cloud-id"); } });
+  const omitted = embedEnv();
+  for (const [name, e] of Object.entries({ closed, busy, offline, unconnected, omitted })) {
+    await e.p.embedTicket("AB-1", { after: "L1" });
+    assert.equal(e.store.inserted[0]?.segments[0].text.title, "AB-1 summary of AB-1", name);
+    assert.equal(e.p.session.running, name === "busy", name);
+  }
+  assert.equal(closed.jira.calls.length, 0);
+  assert.equal(busy.jira.calls.length, 0);
+
+  const auth = embedEnv({ jira: fakeJira({ respond: () => { throw jiraErr("auth"); } }) });
+  await auth.p.embedTicket("AB-1", { after: "L1" });
+  assert.equal(auth.p.session.authHalt, true);
+  assert.equal(said(auth).length, 1);
+  noWrite(auth);
+});
+
+test("Embed whose fetch fails while the cache loses the ticket writes the cached title (mull)", async () => {
+  const e = embedEnv({ jira: fakeJira({ respond: () => { e.p.session.issueCache.clear(); throw jiraErr("network"); } }) });
+  await e.p.embedTicket("AB-1", { after: "L1" });
+  assert.equal(e.store.inserted[0]?.segments[0].text.title, "AB-1 summary of AB-1");
+});
+
+test("Embed that cannot fetch and has no stored ticket shows one status line with its tone and writes nothing (ysic)", async () => {
+  /** @type {Record<string, [(e: ReturnType<typeof embedEnv>) => void, RegExp, string | undefined]>} */ const cases = {
+    busy: [(e) => { e.p.session.running = true; }, /^Jira: busy with another request — run the command again in a moment\.$/, "keep"],
+    closed: [(e) => { e.p.session.localCooldownUntil = Date.now() + 60_000; }, /^Jira: paused after a gateway error until .+\.$/, undefined],
+    offline: [(e) => { e.p.owner = () => ({ buildJira: async () => fakeJira({ respond: () => { throw jiraErr("network"); } }) }); }, /^Jira: no connection/, undefined],
+    unconnected: [(e) => { e.p.owner = () => ({ buildJira: async () => { throw jiraErr("cloud-id"); } }); }, /^Jira: cloud ID lookup failed/, undefined],
+    omitted: [(e) => { e.p.owner = () => ({ buildJira: async () => fakeJira() }); }, /^Jira: NEW-1 was not found — check the key and that your token may see it\.$/, "keep"],
+  };
+  for (const [name, [set, text, tone]] of Object.entries(cases)) {
+    const e = embedEnv();
+    /** @type {any[][]} */ const shown = [];
+    e.p.setStatus = (/** @type {any[]} */ ...a) => void shown.push(a);
+    set(e);
+    await e.p.dispatch(e.p.embedTicket("NEW-1", { after: "L1" }));
+    if (shown[0]?.[0] === "Jira: fetching NEW-1…") shown.shift(); // the progress line of a fetch that ran
+    assert.equal(shown.length, 1, name);
+    assert.match(shown[0][0], text);
+    assert.equal(shown[0][1], tone, name);
+    assert.equal(e.p.session.running, name === "busy", name);
+    noWrite(e);
+  }
+});
+
 test("an empty tracked line is filled with the link, indexed and embedded (kvl7.14)", async () => {
   const e = embedEnv({ lines: { L1: [] } });
   e.p.cfg = { ...e.p.cfg, level: "extended" };
-  await e.p.embedTicket("AB-1", { fill: "L1" });
+  await e.p.embedTicket("AB-1", { fill: "L1", seen: [] });
   assert.equal(e.store.inserted.length, 0);
   assert.equal(e.replaced[0].line, "L1");
   assert.ok(e.store.links.has("L1|AB-1"));
@@ -753,7 +853,7 @@ test("an empty tracked line is filled with the link, indexed and embedded (kvl7.
 });
 
 test("step 1 refuses an ineligible place line, an empty site and a bad key before any write, record or not (kvl7.14 F1, F2)", async () => {
-  for (const place of [{ fill: "L1" }, { after: "L1" }]) {
+  for (const place of [{ fill: "L1", seen: [] }, { after: "L1" }]) {
     for (const key of ["AB-1", "NEW-1"]) {
       const e = embedEnv({ lines: { L1: [] } });
       e.store.lines.eligibleForPaste = async () => false;
@@ -796,7 +896,7 @@ test("a running round, closed gates or a failed fetch: one status line, no write
   const busy = embedEnv();
   busy.p.session.running = true;
   await busy.p.embedTicket("NEW-1", { after: "L1" });
-  assert.equal(busy.statuses.length, 1);
+  assert.equal(said(busy).length, 1);
   assert.equal(busy.jira.calls.length, 0);
   assert.equal(busy.p.session.running, true, "a round's flag is not touched");
   noWrite(busy);
@@ -804,26 +904,26 @@ test("a running round, closed gates or a failed fetch: one status line, no write
   const closed = embedEnv();
   closed.p.session.authHalt = true;
   await closed.p.embedTicket("NEW-1", { after: "L1" });
-  assert.equal(closed.statuses.length, 1);
+  assert.equal(said(closed).length, 1);
   assert.equal(closed.jira.calls.length, 0);
   noWrite(closed);
 
   const fails = embedEnv({ jira: fakeJira({ respond: () => { throw jiraErr("auth"); } }) });
   await fails.p.embedTicket("NEW-1", { after: "L1" });
-  assert.equal(fails.statuses.length, 1);
+  assert.equal(said(fails).length, 1);
   assert.equal(fails.p.session.authHalt, true);
   assert.equal(fails.p.session.running, false);
   noWrite(fails);
 
   const unknown = embedEnv({ jira: fakeJira({ respond: () => ({ issues: [] }) }) });
   await unknown.p.embedTicket("NEW-1", { after: "L1" });
-  assert.equal(unknown.statuses.length, 1);
+  assert.equal(said(unknown).length, 1);
   assert.equal(unknown.p.session.running, false);
   noWrite(unknown);
 
   const throws = embedEnv({ jira: fakeJira({ respond: () => { throw new Error("boom"); } }) });
   await throws.p.embedTicket("NEW-1", { after: "L1" });
-  assert.equal(throws.statuses.length, 1);
+  assert.equal(said(throws).length, 1);
   assert.equal(throws.p.session.running, false, "also after an unexpected error");
   noWrite(throws);
 });
@@ -871,12 +971,11 @@ test("level: a row below the asked level is refetched at it and pinned; others a
 
   const complete = embedEnv({ seed: { tickets: [rowAt("complete")] } });
   await complete.p.embedTicket("AB-1", { after: "L1" }, "complete");
-  assert.equal(complete.jira.calls.length, 0, "a row at complete is not refetched");
+  assert.equal(complete.store.writes.adds, 1, "a row at complete carries the link when Jira answers nothing");
   assert.equal(complete.store.links.get("new-1|AB-1")?.level, "complete");
 
   const none = embedEnv();
   await none.p.embedTicket("AB-1", { after: "L1" });
-  assert.equal(none.jira.calls.length, 0);
   assert.equal(none.store.links.get("new-1|AB-1")?.level, undefined);
 
   const busy = embedEnv();
@@ -892,7 +991,7 @@ test("embeds off: the link is written, nothing is embedded, one status line says
   await e.p.embedTicket("AB-1", { after: "L1" });
   assert.equal(e.store.inserted.length, 1);
   assert.equal(e.store.ensured.length, 0);
-  assert.deepEqual(e.statuses, ["Jira: embeds are off on this device; link written."]);
+  assert.deepEqual(said(e), ["Jira: embeds are off on this device; link written."]);
 });
 
 test("two runs in a row: the transclusion child's created event leaves the entry on the link line (kvl7.14 F3)", async () => {
@@ -931,7 +1030,7 @@ test("saveSettings writes the field lists into custom, and a config read back ho
   /** @type {any} */ const p = new Plugin();
   p.getGuid = () => "plugin-guid";
   p.getConfiguration = () => ({ custom: { keep: "me", site: "old" } });
-  p.data = { getPluginByGuid: () => ({ saveConfiguration: async (/** @type {any} */ c) => ((saved = c), true) }) };
+  p.data = { getPluginByGuid: () => ({ getConfiguration: p.getConfiguration, saveConfiguration: async (/** @type {any} */ c) => ((saved = c), true) }) };
   const fields = { minimal: [{ id: "summary", name: "Summary" }, { id: "labels", name: "Labels" }], extended: [{ id: "duedate", name: "Due" }], complete: [] };
   assert.equal(await p.saveSettings({ site: "x.atlassian.net", template: "%key%", level: "minimal", targets: [], fields }), true);
   assert.deepEqual(saved.custom.fields, fields);
@@ -959,11 +1058,11 @@ function commandEnv(text, o = {}) {
 test("!jira KEY plus Enter embeds at the default level; !jira KEY LEVEL pins that level (kvl7.18)", async () => {
   const plain = commandEnv("!jira ABC-123");
   await plain.enter();
-  assert.deepEqual(plain.calls, [["ABC-123", { fill: "L1" }, undefined]]);
+  assert.deepEqual(plain.calls, [["ABC-123", { fill: "L1", seen: [{ type: "text", text: "!jira ABC-123" }] }, undefined]]);
   for (const level of ["minimal", "extended", "complete"]) {
     const e = commandEnv(`!jira  ABC-123   ${level}`);
     await e.enter();
-    assert.deepEqual(e.calls, [["ABC-123", { fill: "L1" }, level]], level);
+    assert.deepEqual(e.calls, [["ABC-123", { fill: "L1", seen: [{ type: "text", text: `!jira  ABC-123   ${level}` }] }, level]], level);
   }
 });
 
@@ -981,12 +1080,12 @@ test("!jira KEY accepts any prefix of a level word and passes the full level nam
   for (const [word, level] of [["m", "minimal"], ["e", "extended"], ["c", "complete"], ["ext", "extended"], ["comp", "complete"]]) {
     const e = commandEnv(`!jira ABC-123 ${word}`);
     await e.enter();
-    assert.deepEqual(e.calls, [["ABC-123", { fill: "L1" }, level]], word);
+    assert.deepEqual(e.calls, [["ABC-123", { fill: "L1", seen: [{ type: "text", text: `!jira ABC-123 ${word}` }] }, level]], word);
   }
 });
 
 test("any other shape of !jira writes one status line and no embed (kvl7.18)", async () => {
-  for (const text of ["!jira", "!jira abc-1", "!jira not a key", "!jira ABC-123 full", "!jira ABC-123 Complete", "!jira ABC-123 x", "!jira ABC-123 complete x", "!jira ABC-123 ABC-124"]) {
+  for (const text of ["!jira", "!jira abc", "!jira not a key", "!jira ABC-123 full", "!jira ABC-123 Complete", "!jira ABC-123 x", "!jira ABC-123 complete x", "!jira ABC-123 ABC-124"]) {
     const e = commandEnv(text);
     await e.enter();
     assert.deepEqual(e.statuses, ["Jira: use !jira KEY [minimal|extended|complete] (or m, e, c)"], text);
@@ -1023,9 +1122,9 @@ test("a taken !jira name shows one status line and runs nothing (F6)", async () 
   assert.deepEqual(e.statuses, ["Jira: !jira could not be registered"]);
 });
 
-test("a failed register of !jira-jql says so in the same neutral words", () => {
-  const e = commandEnv("x", { taken: ["jira-jql"] });
-  assert.deepEqual(e.statuses, ["Jira: !jira-jql could not be registered"]);
+test("a failed register of !jira-jql or !jira-table says so in the same neutral words", () => {
+  const e = commandEnv("x", { taken: ["jira-jql", "jira-table"] });
+  assert.deepEqual(e.statuses, ["Jira: !jira-jql could not be registered", "Jira: !jira-table could not be registered"]);
 });
 
 test("the line writer forwards the caller's expected segments and stops after unload", async () => {
@@ -1048,15 +1147,17 @@ test("a command run that outlives the plugin does nothing", async () => {
   e.p.jqlCommand = async () => void ran.push("jql");
   const reg = /** @type {any} */ (globalThis)[Symbol.for("thymer.lineCommands")];
   const run = (/** @type {string} */ name) => reg.commands.get(name).run("ABC-1", { guid: "L1", record: { guid: "n1" } });
-  const [jira, jql] = [reg.commands.get("jira").run, reg.commands.get("jira-jql").run];
+  const [jira, jql, table] = ["jira", "jira-jql", "jira-table"].map((n) => reg.commands.get(n).run);
   await run("jira");
   await run("jira-jql");
-  assert.deepEqual(ran, ["jira", "jql"], "positive control: a live plugin runs both");
+  await run("jira-table");
+  assert.deepEqual(ran, ["jira", "jql", "jql"], "positive control: a live plugin runs all three");
   e.p.onUnload();
   const line = { guid: "L1", record: { guid: "n1" } };
   await jira("ABC-1", line);
   await jql("ABC-1", line);
-  assert.deepEqual(ran, ["jira", "jql"], "no run after unload");
+  await table("ABC-1", line);
+  assert.deepEqual(ran, ["jira", "jql", "jql"], "no run after unload");
 });
 
 test("onUnload runs every cleanup although one throws", () => {
@@ -1072,7 +1173,7 @@ test("onUnload runs every cleanup although one throws", () => {
 test("a lone ! plus Enter lists !jira, and a pick writes !jira through the store's line writer (kvl7.18)", async () => {
   const e = commandEnv("!");
   await e.enter();
-  assert.deepEqual(e.dropdowns[0].o.options.map((/** @type {any} */ o) => o.label), ["!jira: embed a Jira ticket", "!jira-jql: list the tickets of a JQL query in this note"]);
+  assert.deepEqual(e.dropdowns[0].o.options.map((/** @type {any} */ o) => o.label), ["!jira: embed a Jira ticket", "!jira-jql: list the tickets of a JQL query in this note", "!jira-table: show the tickets of a JQL query in this note as a table"]);
   e.dropdowns[0].o.options[0].onSelected();
   await tick();
   assert.deepEqual(e.store.typed, [["L1", "!jira"]]);
@@ -1116,14 +1217,14 @@ test("!jira after unload starts no embed and the line writer answers false", asy
 
 // ---------------------------------------------------------------- the line command !jira-jql (kvl7.24)
 
-/** A stored target on note `note`; the query defaults are the ones the command writes. @param {string} id @param {string} note @param {Partial<{ jql: string, level: string }>} [over] */
-const queryTarget = (id, note, over = {}) => ({ id, jql: "project = OLD", level: "default", note, ...over });
+/** A stored target on note `note`; the query defaults are the ones the command writes. @param {string} id @param {string} note @param {Partial<{ jql: string, level: string, form: string }>} [over] */
+const queryTarget = (id, note, over = {}) => ({ id, jql: "project = OLD", level: "default", note, form: "list", ...over });
 
 /**
  * An embedEnv whose line L1 holds `text` and whose config holds `targets` (cfg and stored). `saves`
  * lists every config save in call order, `order` the saves and the region clears (`save`,
  * `clear:<note>`) in call order. `real` runs the plugin's own saveSettings against a recording
- * saveConfiguration; otherwise saveSettings itself is the recorder.
+ * saveConfiguration that a fresh handle reads back; otherwise saveSettings itself is the recorder.
  * @param {string} text @param {{ targets?: any[], real?: boolean, record?: string, seed?: import("./fakes.js").StoreSeed }} [o]
  */
 function jqlEnv(text, { targets = [], real = false, record, seed = { notes: { n1: [{ key: "A-1" }], n2: [{ key: "B-1" }], n3: [] } } } = {}) {
@@ -1131,11 +1232,13 @@ function jqlEnv(text, { targets = [], real = false, record, seed = { notes: { n1
   /** @type {string[]} */ const order = [];
   /** @type {any[]} */ const saves = [];
   e.p.cfg.targets = targets.map((t) => ({ ...t }));
-  e.p.getConfiguration = () => ({ custom: { site: SITE, targets: targets.map((t) => ({ ...t })) } });
+  let conf = { custom: { ...e.p.cfg, fields: DEFAULT_FIELDS } };
+  const loaded = conf; // an instance keeps the config of its load; only a fresh handle shows a save (live probe, ub82)
+  e.p.getConfiguration = () => structuredClone(loaded);
+  e.p.data.getPluginByGuid = () => ({ getConfiguration: () => structuredClone(conf), saveConfiguration: async (/** @type {any} */ c) => (order.push("save"), saves.push(c.custom), conf = c, true) });
   const write = e.store.results.write;
   /** @type {any} */ (e.store.results).write = async (/** @type {string} */ g, /** @type {any} */ en) => (order.push(`clear:${g}`), write(g, en));
-  if (real) e.p.data.getPluginByGuid = () => ({ saveConfiguration: async (/** @type {any} */ c) => (order.push("save"), saves.push(c.custom), true) });
-  else e.p.saveSettings = async (/** @type {any} */ next) => (order.push("save"), saves.push(next), true);
+  if (!real) e.p.saveSettings = async (/** @type {any} */ next) => (order.push("save"), saves.push(next), true);
   const enter = () => e.fire("lineitem.created", { lineItemGuid: "new", afterGuid: "L1", parentGuid: null });
   return { ...e, order, saves, enter };
 }
@@ -1146,9 +1249,67 @@ test("!jira-jql project = ABC plus Enter saves one list target for the note and 
   assert.equal(e.saves.length, 1);
   const id = e.saves[0].targets[0]?.id;
   assert.ok(id, "a new target gets an id");
-  assert.deepEqual(e.saves[0].targets, [{ id, jql: "project = ABC", level: "default", note: "n1" }]);
-  assert.deepEqual({ ...e.saves[0], targets: [] }, { ...e.p.cfg, targets: [] }, "the rest of the config is saved unchanged");
+  assert.deepEqual(e.saves[0].targets, [{ id, jql: "project = ABC", level: "default", note: "n1", form: "list" }]);
+  assert.deepEqual({ ...e.saves[0], targets: [] }, { ...readConfig(e.p.liveConf()), targets: [] }, "the rest of the config is saved unchanged");
   assert.deepEqual(e.replaced, [{ line: "L1", segs: [{ type: "code", text: "jira-jql project = ABC" }] }]);
+});
+
+test("!jira-table [level] <JQL> plus Enter saves one table target for the note and rewrites the line as one code segment (kvl7.25)", async () => {
+  const e = jqlEnv("!jira-table e project = ABC");
+  await e.enter();
+  assert.deepEqual(e.saves.map((s) => s.targets.map((/** @type {any} */ t) => ({ ...t, id: "" }))), [[{ id: "", jql: "project = ABC", level: "extended", note: "n1", form: "table" }]]);
+  assert.deepEqual(e.replaced, [{ line: "L1", segs: [{ type: "code", text: "jira-table e project = ABC" }] }]);
+  const bare = jqlEnv("!jira-table complete");
+  await bare.enter();
+  assert.deepEqual(bare.statuses, ["Jira: use !jira-table [level] <JQL>"]);
+  assert.deepEqual(bare.saves, []);
+});
+
+test("a form change alone clears the region once, before the save, in both directions (kvl7.25)", async () => {
+  for (const [form, text] of [["list", "!jira-table project = OLD"], ["table", "!jira-jql project = OLD"]]) {
+    const e = jqlEnv(text, { targets: [queryTarget("t1", "n1", { form })], real: true });
+    await e.enter();
+    assert.deepEqual(e.order, ["clear:n1", "save"], text);
+    assert.equal(e.saves[0].targets[0].form, form === "list" ? "table" : "list");
+  }
+  const same = jqlEnv("!jira-table project = OLD", { targets: [queryTarget("t1", "n1", { form: "table" })], real: true });
+  await same.enter();
+  assert.deepEqual(same.order, [], "the same query in the same form is not saved and keeps its table");
+});
+
+test("the created events of a table write arm no paste timer and keep the last edit; a cell the user types in later does both (kvl7.25)", () => {
+  const e = embedEnv();
+  e.fire("lineitem.updated", { lineItemGuid: "L1" });
+  e.p.pasteTimers.forEach(clearTimeout);
+  e.p.pasteTimers.clear();
+  /** @type {any} */ (e.store.lines).isOwnWrite = (/** @type {any} */ ev) => ev.parentGuid === "r1-c1";
+  e.fire("lineitem.created", { lineItemGuid: "cell-line", parentGuid: "r1-c1" });
+  assert.equal(e.p.pasteTimers.size, 0);
+  assert.equal(e.p.lastEdit.line, "L1");
+  e.fire("lineitem.updated", { lineItemGuid: "cell-line", parentGuid: null });
+  assert.equal(e.p.pasteTimers.size, 1);
+  assert.equal(e.p.lastEdit.line, "cell-line");
+  e.p.onUnload();
+});
+
+test("the plugin's own result line and title rewrite arm no paste timer and keep the user's last edit (m7p8)", () => {
+  const e = embedEnv();
+  e.fire("lineitem.updated", { lineItemGuid: "L1" });
+  e.p.pasteTimers.forEach(clearTimeout);
+  e.p.pasteTimers.clear();
+  /** @type {any} */ (e.store.lines).isOwnWrite = (/** @type {any} */ ev) => ev.lineItemGuid === "result";
+  /** @type {any} */ (e.store.lines).isSelfWrite = (/** @type {string} */ g) => g === "retitled";
+  e.fire("lineitem.created", { lineItemGuid: "result" });
+  e.fire("lineitem.updated", { lineItemGuid: "retitled" });
+  assert.equal(e.p.pasteTimers.size, 0);
+  assert.equal(e.p.lastEdit.line, "L1");
+  e.p.onUnload();
+});
+
+test("peek opens the one ticket of a table note (kvl7.25)", async () => {
+  const { p, calls } = peekPlugin({ seed: { tickets: [{ key: "AB-1", hash: "h" }], notes: { n1: [] }, tables: { n1: { keys: ["AB-1"], signature: "s" } } } });
+  await p.peekTicket();
+  assert.equal(calls.at(-1)?.[1].rootId, "g-AB-1");
 });
 
 test("the first word of !jira-jql is the level only when it is one; a JQL that ends in a level word stays JQL (kvl7.24)", async () => {
@@ -1182,8 +1343,8 @@ test("a second !jira-jql in a note replaces its target and keeps the id; a comma
   const old = queryTarget("t1", "n1");
   const same = jqlEnv("!jira-jql extended project = NEW", { targets: [old] });
   await same.enter();
-  assert.deepEqual(same.saves[0].targets, [{ id: "t1", jql: "project = NEW", level: "extended", note: "n1" }]);
-  assert.deepEqual(same.statuses, ["Jira: this note's query was replaced."]);
+  assert.deepEqual(same.saves[0].targets, [{ id: "t1", jql: "project = NEW", level: "extended", note: "n1", form: "list" }]);
+  assert.deepEqual(same.statuses, [], "no status line: the note fills at once");
 
   const other = jqlEnv("!jira-jql project = NEW", { targets: [old], record: "n2" });
   await other.enter();
@@ -1276,13 +1437,13 @@ test("a refused or throwing save of the query gives the typed command back to th
   assert.deepEqual(d.e.statuses, ["Jira: boom"], "a failing restore does not hide the save error");
 });
 
-test("readConfig drops a stored form, so a target holds id, jql, level and note only (kvl7.34)", () => {
+test("readConfig keeps form table and turns any other form, and a missing one, into list (kvl7.25)", () => {
   const cfg = readConfig(/** @type {any} */ ({ custom: { targets: [
     { id: "a", jql: "x", note: "n1", form: "table" },
     { id: "b", jql: "x", note: "n2", form: "x" },
     { id: "c", jql: "x", note: "n3" },
   ] } }));
-  for (const t of cfg.targets) assert.deepEqual(Object.keys(t), ["id", "jql", "level", "note"]);
+  assert.deepEqual(cfg.targets.map((t) => t.form), ["table", "list", "list"]);
 });
 
 test("readConfig gives a stored target without an id the same id on every read and keeps a stored id (kvl7.30)", () => {
@@ -1323,6 +1484,520 @@ test("Settings Save and setNoteQuery clear through the same function (F24-1, kvl
   const clear = e.p.clearDroppedRegions;
   e.p.clearDroppedRegions = (/** @type {any[]} */ ...a) => (calls.push(a), clear.apply(e.p, a));
   await Plugin.prototype.owner.call(e.p).saveSettings({ ...e.p.cfg, targets: [] });
-  await e.p.setNoteQuery("n1", { jql: "project = NEW", level: "default" });
+  await e.p.setNoteQuery("n1", { jql: "project = NEW", level: "default", form: "list" });
   assert.equal(calls.length, 2);
+});
+
+test("a second save while one runs is refused with a message, and no stored query is lost (data-loss guard, ub82)", async () => {
+  const e = jqlEnv("!jira-jql project = THREE", { targets: [queryTarget("t1", "n1"), queryTarget("t2", "n2")], real: true, record: "n3" });
+  /** @type {() => void} */ let go = () => {};
+  const gate = new Promise((r) => { go = () => r(undefined); });
+  const write = e.store.results.write;
+  /** @type {any} */ (e.store.results).write = async (/** @type {any[]} */ ...a) => { await gate; return write(.../** @type {[any, any]} */ (a)); };
+  const query = (/** @type {string} */ jql) => ({ jql, level: "default", form: "list" });
+  const first = e.p.setNoteQuery("n1", query("project = ONE"));
+  await tick();
+  await e.enter();
+  assert.deepEqual(e.statuses, ["Jira: another save is running; try again in a moment"]);
+  await assert.rejects(e.p.setNoteQuery("n2", query("project = TWO")), /another save is running/);
+  go();
+  assert.equal(await first, true);
+  const stored = () => readConfig(e.p.liveConf()).targets.map((/** @type {any} */ t) => [t.note, t.jql]);
+  assert.deepEqual(stored(), [["n1", "project = ONE"], ["n2", "project = OLD"]]);
+  assert.equal(await e.p.setNoteQuery("n3", query("project = THREE")), true, "a later save works");
+  assert.deepEqual(stored(), [["n1", "project = ONE"], ["n2", "project = OLD"], ["n3", "project = THREE"]]);
+});
+
+test("a query command before the reload keeps the settings and the targets that a save just stored (data-loss guard, ub82)", async () => {
+  const e = jqlEnv("x", { targets: [queryTarget("t1", "n1")], real: true });
+  const before = e.p.cfg;
+  await e.p.saveSettings({ ...readConfig(e.p.getConfiguration()), template: "%key%", level: "complete", targets: [queryTarget("t1", "n1"), queryTarget("t2", "n2")] });
+  e.p.cfg = before; // another device saved: this one holds the old config until its reload
+  await e.p.setNoteQuery("n3", { jql: "project = NEW", level: "default", form: "list" });
+  const now = readConfig(e.p.liveConf());
+  assert.deepEqual([now.template, now.level, now.targets.map((t) => t.note)], ["%key%", "complete", ["n1", "n2", "n3"]]);
+});
+
+/** An environment with one stored query on n1, whose round stays held in its first Jira call until `go`; `save` is what the config save answers, `key` the ticket Jira does. @param {() => boolean} save */
+function heldRound(save, key = "A-1") {
+  const t1 = { id: "t1", jql: "project = PROJ", level: "minimal", note: "n1", form: "list" };
+  const e = embedEnv({ seed: { notes: { n1: [] } } });
+  const cfg = { ...e.p.cfg, targets: [t1] };
+  e.p.cfg = cfg;
+  e.p.getConfiguration = () => ({ custom: { targets: [t1] } });
+  e.p.data.getPluginByGuid = () => ({ getConfiguration: e.p.getConfiguration, saveConfiguration: async () => save() });
+  const inner = fakeJira({ respond: () => ({ issues: [mkIssue(key)] }) });
+  /** @type {() => void} */ let go = () => {};
+  const gate = new Promise((r) => { go = () => r(undefined); });
+  e.p.owner = () => ({ buildJira: async (/** @type {any} */ a) => ({ ...inner, cancelled: a.cancelled, search: async function* (/** @type {string} */ jql, /** @type {string[]} */ fields) { const found = inner.search(jql, fields); await gate; yield* found; } }) });
+  return { e, cfg, go };
+}
+
+test("a refresh during a config save sends no request; a manual one says why, an automatic one stays silent (e2d)", async () => {
+  writeAuth({ site: SITE, token: "tok-save", cloudId: "cloud-1" });
+  const e = embedEnv({ seed: { notes: { n1: [] } } });
+  const t1 = { id: "t1", jql: "project = PROJ", level: "minimal", note: "n1", form: "list" };
+  e.p.cfg = { ...e.p.cfg, targets: [t1] };
+  e.p.getConfiguration = () => ({ custom: { targets: [t1] } });
+  /** @type {() => void} */ let saved = () => {};
+  e.p.data.getPluginByGuid = () => ({ getConfiguration: e.p.getConfiguration, saveConfiguration: () => new Promise((r) => { saved = () => r(true); }) });
+  const realFetch = globalThis.fetch;
+  let requests = 0;
+  /** @type {any} */ (globalThis).fetch = async () => { requests++; return okEmpty(); };
+  try {
+    const save = e.p.saveSettings({ ...e.p.cfg });
+    await tick();
+    e.statuses.length = 0;
+    await e.p.runRefresh(false);
+    assert.deepEqual(e.statuses, [], "an automatic run shows nothing");
+    await e.p.runRefresh(true);
+    assert.equal(requests, 0, "no request while the save runs");
+    assert.deepEqual(e.statuses, ["Jira: a settings change is being saved; try again in a moment"]);
+    saved();
+    assert.equal(await save, true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a save that drops a query stops the round that runs with it: no write in the note and no error (4wvc)", async () => {
+  const { e, go } = heldRound(() => true);
+  const running = e.p.runRefresh(true);
+  await tick();
+  assert.equal(await e.p.saveSettings({ ...e.p.cfg, targets: [] }), true);
+  go();
+  await running;
+  assert.deepEqual(e.store.resultEntries, [{ guid: "n1", entries: [] }], "the clear alone");
+  assert.deepEqual(e.statuses, ["Jira: refreshing…"]);
+  assert.deepEqual(e.p.cfg.targets, []);
+});
+
+test("a round that reaches its write while the save runs writes nothing (4wvc)", async () => {
+  const { e, go } = heldRound(() => true);
+  /** @type {() => void} */ let saved = () => {};
+  e.p.data.getPluginByGuid = () => ({ getConfiguration: e.p.getConfiguration, saveConfiguration: () => new Promise((r) => { saved = () => r(true); }) });
+  const running = e.p.runRefresh(true);
+  await tick();
+  const saving = e.p.saveSettings({ ...e.p.cfg, targets: [] });
+  await tick();
+  go();
+  await running;
+  assert.deepEqual(e.store.resultEntries, [{ guid: "n1", entries: [] }]);
+  saved();
+  await saving;
+});
+
+test("an Embed and a Paste whose fetch is held while a save runs and fails still write (5gbq)", async () => {
+  const { e, go } = heldRound(() => true, "AB-1");
+  /** @type {() => void} */ let refuse = () => {};
+  e.p.data.getPluginByGuid = () => ({ getConfiguration: e.p.getConfiguration, saveConfiguration: () => new Promise((_, no) => { refuse = () => no(new Error("refused")); }) });
+  const held = (await e.p.owner().buildJira({ cancelled: () => false })).search;
+  /** @type {((a: any) => any)} */ const client = (a) => ({ cloudId: "c", cancelled: a.cancelled, search: async function* (/** @type {string} */ jql, /** @type {string[]} */ fields) { for await (const issue of held(jql, fields)) { if (a.cancelled()) throw jiraErr("cancelled"); yield issue; } } });
+  e.p.owner = () => ({ buildJira: async (/** @type {any} */ a) => client(a) });
+  const deps = e.p.pasteDeps();
+  const auth = /** @type {any} */ (readAuth());
+  deps.connect = async () => client({ cancelled: e.p.cancelSignal(auth) });
+  /** @type {any} */ (e.store.lines).readSegments = async () => [{ type: "text", text: "AB-1" }];
+  const embed = e.p.embedTicket("AB-1", { after: "L1" });
+  const paste = runPaste(deps, "L2", 0);
+  await tick();
+  const saving = e.p.saveSettings({ ...e.p.cfg, targets: [] });
+  await tick();
+  go(); // both replies arrive while the save runs
+  await Promise.all([embed, paste]);
+  refuse();
+  await assert.rejects(saving, /refused/);
+  assert.deepEqual(said(e), []);
+  assert.deepEqual([e.store.inserted[0]?.segments[0].text.title, e.replaced[0]?.segs[0].text.title], ["AB-1 summary of AB-1", "AB-1 summary of AB-1"]);
+});
+
+test("after a failed save the config is the old one and a new round fills the note again (4wvc)", async () => {
+  for (const save of [() => false, () => { throw new Error("refused"); }]) {
+    const { e, cfg, go } = heldRound(save);
+    go();
+    await e.p.saveSettings({ ...e.p.cfg, targets: [] }).catch(() => {});
+    assert.equal(e.p.cfg, cfg);
+    await e.p.runRefresh(true);
+    assert.deepEqual(e.store.notes.get("n1")?.map((l) => l.key), ["A-1"]);
+  }
+});
+
+test("!jira with the old key of a moved ticket writes its line and card under that key (0uhd)", async () => {
+  const jira = fakeJira({ respond: (jql) => ({ issues: jql.includes("ABC-1") ? [mkIssue("NEW-1")] : [] }) });
+  const e = commandEnv("!jira ABC-1", { seed: {}, jira });
+  e.p.embedTicket = Plugin.prototype.embedTicket;
+  e.p.cfg = { ...e.p.cfg, level: "extended" };
+  await e.enter();
+  await tick();
+  assert.deepEqual(said(e), []);
+  assert.match(JSON.stringify(e.replaced), /browse\/ABC-1.*NEW-1 summary of NEW-1/);
+  assert.deepEqual(e.store.ensured.map((c) => [c.line, c.record]), [["L1", "g-ABC-1"]]);
+  assert.deepEqual([...e.store.rows.keys()], ["ABC-1"]);
+});
+
+/** The instance a reload makes, its round one minute old and its page a result note. The store opens for real on a fake data set; the setter keeps the fake one. `rounds` counts the rounds that reach Jira. @param {string} guid */
+async function reloaded(guid, saving = false) {
+  writeAuth({ site: SITE, token: "tok-1", cloudId: "cloud-1" });
+  const p = mkPlugin();
+  const store = p.store;
+  await store.state.setRound(Date.now() - 60_000);
+  Object.defineProperty(p, "store", { get: () => store, set() {} });
+  p.data = fakeData([{ guid: "data-col", name: "Jira data", config: { fields: [], custom: { jira_data: true } } }]);
+  p.events = { on: () => "id", off() {} };
+  p.ui = { getActivePanel: () => ({ getActiveRecord: () => ({ guid: "n1" }) }) };
+  p.getGuid = () => guid;
+  p.getWorkspaceGuid = () => "ws1";
+  p.saving = saving;
+  let rounds = 0;
+  p.owner = () => ({ buildJira: async (/** @type {any} */ a) => (rounds++, { ...fakeJira({ respond: () => ({ issues: [] }) }), cancelled: a.cancelled }) });
+  await p.initStore();
+  await tick();
+  await tick();
+  return rounds;
+}
+
+test("after a save with a new query the next instance of this plugin runs one round at once, and the one after it none (0oqw)", async () => {
+  const e = jqlEnv("!jira-jql project = NEW", { real: true });
+  await e.enter();
+  const guid = e.p.getGuid();
+  assert.equal(await reloaded("another-plugin"), 0);
+  assert.equal(await reloaded(guid, true), 0, "while a save runs, the mark stays for the next instance");
+  assert.equal(await reloaded(guid), 1);
+  assert.equal(await reloaded(guid), 0);
+});
+
+test("the mark is set before the config save; a changed query sets it, a failed save and a save without a query change leave none (0oqw)", async () => {
+  const t1 = queryTarget("t1", "n1");
+  const changed = [{ ...t1, jql: "project = NEW" }];
+  const e = jqlEnv("x", { targets: [t1], real: true });
+  const handle = e.p.data.getPluginByGuid();
+  /** @param {() => boolean} answer */
+  const save = (answer, targets = changed) => {
+    let during = false;
+    e.p.data.getPluginByGuid = () => ({ ...handle, saveConfiguration: async () => ((during = FILL in globalThis), answer()) });
+    return e.p.saveSettings({ ...e.p.cfg, targets }).catch(() => false).then(() => [during, FILL in globalThis]);
+  };
+  assert.deepEqual(await save(() => false), [true, false]);
+  assert.deepEqual(await save(() => { throw new Error("refused"); }), [true, false]);
+  assert.deepEqual(await save(() => true, [t1]), [false, false], "an unchanged query");
+  await tick(); // the unchanged save started a due round, and a save during a round sets the mark
+  assert.deepEqual(await save(() => true, []), [false, false], "a removal only");
+  assert.deepEqual(await save(() => true), [true, true]);
+});
+
+test("describe adds the query's name in every branch (11ao)", () => {
+  const query = 'query "project = PROJ"';
+  for (const err of [jiraErr("bad-request"), jiraErr("forbidden"), jiraErr("missing"), new Error("region clash")]) {
+    const plain = describe(err);
+    assert.equal(describe(Object.assign(err, { query })), `${plain} (${query})`);
+  }
+});
+
+test("a round with more than one error says how many more there are (11ao)", async () => {
+  writeAuth({ site: SITE, token: "tok-1", cloudId: "cloud-1" });
+  const p = mkPlugin({ notes: {} });
+  p.cfg.targets.push({ id: "t2", jql: "project = OTHER", note: "n2", level: "minimal" });
+  /** @type {string[]} */ const statuses = [];
+  p.setStatus = (/** @type {string} */ t) => statuses.push(t);
+  const realFetch = globalThis.fetch;
+  /** @type {any} */ (globalThis).fetch = async () => okEmpty();
+  try { await p.runRefresh(true); } finally { globalThis.fetch = realFetch; }
+  assert.equal(statuses.at(-1), 'Jira: the note of query "project = OTHER" no longer exists — open Jira settings and remove the query or choose another note (and 1 more)');
+});
+
+test("text typed while Jira answers stays: !jira and a pick of the Embed list write nothing and say so (0dpl)", async () => {
+  for (const way of ["!jira", "list"]) {
+    const lines = { L1: [{ type: "text", text: way === "list" ? "" : "!jira AB-1" }] };
+    const e = embedEnv({ lines });
+    const type = () => (lines.L1[0].text = "typed on"); // in place, as the host may edit a line's segments
+    if (way === "list") {
+      e.fire("lineitem.updated");
+      await e.p.openEmbedDropdown();
+      type();
+      e.dropdowns[0].o.options[0].onSelected();
+    } else {
+      e.p.owner = () => ({ buildJira: async () => (type(), e.jira) });
+      await e.fire("lineitem.created", { lineItemGuid: "new", afterGuid: "L1", parentGuid: null });
+    }
+    for (let i = 0; i < 200 && !said(e).length; i++) await tick(1);
+    assert.deepEqual(said(e), ["Jira: the line changed meanwhile; run the command again."], way);
+    assert.deepEqual([e.replaced, e.store.writes.adds], [[], 0], way);
+  }
+});
+
+test("text typed before !jira-jql writes its line stays, and no query is saved (0dpl)", async () => {
+  const lines = { L1: [{ type: "text", text: "!jira-jql project = ABC" }] };
+  const e = embedEnv({ lines });
+  /** @type {any[]} */ const saves = [];
+  e.p.saveSettings = async (/** @type {any} */ c) => (saves.push(c), true);
+  e.p.data.getPluginByGuid = () => undefined;
+  /** @type {any} */ (e.store.lines).eligibleForPaste = async () => ((lines.L1[0].text = "typed on"), true);
+  await e.fire("lineitem.created", { lineItemGuid: "new", afterGuid: "L1", parentGuid: null });
+  await tick();
+  assert.deepEqual(e.statuses, ["Jira: the line changed meanwhile; run the command again."]);
+  assert.deepEqual([e.replaced, saves], [[], []]);
+});
+
+test("the cloud-id line points to Test connection, and the settings owner reads the stored config live (gexs, fvds)", () => {
+  assert.equal(describe(jiraErr("cloud-id")), "Jira: cloud ID lookup failed — open Jira settings and select Test connection.");
+  const p = mkPlugin();
+  p.getGuid = () => "plugin-guid";
+  p.data = { getPluginByGuid: () => ({ getConfiguration: () => ({ custom: { site: "example.atlassian.net" } }) }) };
+  assert.equal(p.owner().stored().site, "example.atlassian.net"); // this.cfg keeps the site of the load
+  assert.equal("cfg" in p.owner(), false); // a panel drawn from the load would never refuse a difference that exists at opening
+});
+
+test("embedTicket says that it fetches before the client is built, and that the ticket is embedded only once the link is indexed (7og2)", async () => {
+  for (const indexed of [true, false]) {
+    const e = embedEnv();
+    e.p.cfg = { ...e.p.cfg, level: "extended" };
+    /** @type {any[][]} */ const shown = [];
+    e.p.setStatus = (/** @type {any[]} */ ...a) => void shown.push(a);
+    /** @type {any[][]} */ let atBuild = [];
+    e.p.owner = () => ({ buildJira: async () => ((atBuild = [...shown]), e.jira) });
+    if (!indexed) e.store.lines.add = async () => false;
+    await e.p.embedTicket("NEW-1", { after: "L1" });
+    assert.deepEqual(atBuild, [["Jira: fetching NEW-1…", "keep"]]);
+    assert.deepEqual(shown.slice(1), [indexed ? ["Jira: NEW-1 embedded.", "keep"] : ["Jira: the link was written but will not update — delete the line and try again."]]);
+  }
+});
+
+test("embedTicket names the closed gate as a manual refresh does (7og2)", async () => {
+  for (const set of [
+    (/** @type {any} */ p) => { p.session.authHalt = true; },
+    (/** @type {any} */ p) => { p.session.localCooldownUntil = Date.now() + 60_000; },
+    (/** @type {any} */ p) => { p.siteMismatch = () => true; },
+  ]) {
+    const e = embedEnv();
+    set(e.p);
+    await e.p.runRefresh(true);
+    await e.p.embedTicket("NEW-1", { after: "L1" });
+    assert.equal(e.statuses.length, 2);
+    assert.equal(e.statuses[1], e.statuses[0]);
+    noWrite(e);
+  }
+});
+
+test("embedTicket gives the reason for a key that gave no ticket or no record (7og2)", async () => {
+  const notFound = "Jira: NEW-1 was not found — check the key and that your token may see it.";
+  const answers = (/** @type {() => any} */ respond) => embedEnv({ jira: fakeJira({ respond }) });
+  /** @type {Array<[ReturnType<typeof embedEnv>, string | RegExp]>} */ const cases = [
+    [answers(() => ({ issues: [] })), notFound],
+    [answers(() => { throw jiraErr("bad-request"); }), notFound], // how Jira answers an unknown key
+    [answers(() => { throw jiraErr("missing"); }), notFound],
+    [answers(() => { throw jiraErr("forbidden"); }), /^Jira: the gateway refused this request \(403\)/],
+  ];
+  const full = embedEnv();
+  full.store.tickets.upsert = async () => { throw new Error("disk full"); };
+  cases.push([full, "Jira: NEW-1 could not be stored. disk full"]);
+  for (const [e, text] of cases) {
+    await e.p.embedTicket("NEW-1", { after: "L1" });
+    const last = e.statuses.at(-1) ?? "";
+    if (typeof text === "string") assert.equal(last, text);
+    else assert.match(last, text);
+    noWrite(e);
+  }
+});
+
+test("a round shows its error over a later notice about a cap, and counts the others (5fjj)", async () => {
+  const many = Array.from({ length: 501 }, (_, i) => mkIssue(`BIG-${i}`));
+  const jira = fakeJira({ respond: (jql) => {
+    if (jql.includes("BAD")) throw jiraErr("bad-request");
+    return { issues: jql.includes("BIG") ? many : [...jql.matchAll(/BIG-\d+/g)].map(([k]) => mkIssue(k)) };
+  } });
+  const e = embedEnv({ seed: { notes: { n1: [], n2: [], n3: [] } }, jira });
+  e.p.cfg.targets = [
+    { id: "bad", jql: "project = BAD", level: "minimal", note: "n1", form: "list" },
+    { id: "list", jql: "project = BIG", level: "minimal", note: "n2", form: "list" },
+    { id: "table", jql: "project = BIG ORDER BY key", level: "minimal", note: "n3", form: "table" },
+  ];
+  await e.p.runRefresh(true);
+  assert.match(e.statuses.at(-1) ?? "", /^Jira: the request was rejected \(400\).*\(query "project = BAD"\) \(and [2-9] more\)$/);
+  e.p.cfg.targets.shift(); // positive control: with notices only, the last one shows
+  await e.p.runRefresh(true);
+  assert.match(e.statuses.at(-1) ?? "", /more than 500 issues|not shown/);
+});
+
+test("Embed from stored data says so and why; an unknown key leaves no warning (5fjj)", async () => {
+  const e = embedEnv({ jira: fakeJira({ respond: () => { throw jiraErr("network"); } }) });
+  /** @type {any[][]} */ const shown = [];
+  e.p.setStatus = (/** @type {any[]} */ ...a) => void shown.push(a);
+  await e.p.embedTicket("AB-1", { after: "L1" });
+  assert.deepEqual(shown.at(-1), ["Jira: AB-1 embedded from stored data — no connection to the Jira gateway — check the network and try again.", "keep"]);
+  e.p.owner = () => ({ buildJira: async () => fakeJira() });
+  e.p.session.localCooldownUntil = 0; // the network failure started one
+  await e.p.embedTicket("NEW-1", { after: "L1" });
+  assert.deepEqual(shown.at(-1), ["Jira: NEW-1 was not found — check the key and that your token may see it.", "keep"]);
+});
+
+for (const [what, over] of /** @type {Array<[string, Record<string, string>]>} */ ([["token", { token: "tok-2" }], ["cloud ID", { cloudId: "cloud-2" }]])) {
+  test(`a halted instance runs a round again once another instance stored a new ${what}, and drops what it held of the old auth (h4ea)`, async () => {
+    const first = { site: SITE, token: "tok-1", cloudId: "cloud-1" };
+    writeAuth(first);
+    const halted = mkPlugin();
+    const realFetch = globalThis.fetch;
+    let calls = 0;
+    /** @type {any} */ (globalThis).fetch = async () => { calls++; return unauthorized(); };
+    try {
+      await halted.runRefresh(true);
+      await halted.runRefresh(true);
+      assert.equal(calls, 1, "a rejected token sends no further request");
+      halted.session.timeZone = "Old/Zone";
+      halted.session.issueCache.set("AB-1", mkIssue("AB-1"));
+      halted.session.notFound.set("UTF-8", true);
+      writeAuth({ ...first, ...over }); // what the other instance's Settings panel does
+      /** @type {any} */ (globalThis).fetch = async () => { calls++; return okEmpty(); };
+      halted.pace = { at: -Infinity, tail: Promise.resolve() }; // no wait after the first request
+      await halted.runRefresh(true);
+      assert.ok(calls > 1, "the new auth lifts the halt");
+      assert.deepEqual([halted.session.authHalt, halted.session.issueCache.size, halted.session.notFound.size], [false, 0, 0]);
+      assert.notEqual(halted.session.timeZone, "Old/Zone");
+    } finally { globalThis.fetch = realFetch; }
+  });
+}
+
+test("Embed does not write the old account's cached issue after another instance stored a new token (h4ea)", async () => {
+  writeAuth({ site: SITE, token: "tok-1", cloudId: "cloud-1" });
+  const e = embedEnv({ jira: fakeJira({ respond: () => { throw jiraErr("network"); } }) });
+  await e.p.embedTicket("AB-1", { after: "L1" });
+  assert.equal(e.store.inserted.length, 1, "control: the cached issue carries the line");
+  writeAuth({ site: SITE, token: "tok-2", cloudId: "cloud-1" });
+  e.p.session.localCooldownUntil = 0;
+  await e.p.embedTicket("AB-1", { after: "L1" });
+  assert.equal(e.p.session.issueCache.size, 0);
+  assert.equal(e.store.inserted.length, 1);
+});
+
+test("a cloud ID stored beside a pair that had none lifts no halt (h4ea)", async () => {
+  writeAuth({ site: SITE, token: "tok-1" });
+  const p = mkPlugin();
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  /** @type {any} */ (globalThis).fetch = async () => { calls++; return calls === 1 ? /** @type {any} */ ({ ok: true, status: 200, redirected: false, text: async () => JSON.stringify({ cloudId: "cloud-1" }), headers: { get: () => null } }) : unauthorized(); };
+  try {
+    await p.runRefresh(true);
+    assert.equal(readAuth()?.cloudId, "cloud-1");
+    const sent = calls;
+    await p.runRefresh(true);
+    assert.equal(calls, sent);
+  } finally { globalThis.fetch = realFetch; }
+});
+
+test("a late 401 of a replaced token halts nothing in a round or an Embed, also from a client that did not drop the reply (h4ea)", async () => {
+  const replaced = () => fakeJira({ respond: () => { writeAuth({ site: SITE, token: "tok-2", cloudId: "cloud-1" }); throw jiraErr("auth"); } });
+  const e = embedEnv({ jira: replaced() });
+  writeAuth({ site: SITE, token: "tok-1", cloudId: "cloud-1" });
+  await e.p.embedTicket("NEW-1", { after: "L1" });
+  assert.equal(e.p.session.authHalt, false, "Embed");
+
+  writeAuth({ site: SITE, token: "tok-1", cloudId: "cloud-1" });
+  const p = mkPlugin();
+  p.owner = () => ({ buildJira: async () => replaced() });
+  await p.runRefresh(true);
+  assert.equal(p.session.authHalt, false, "round");
+});
+
+test("!jira takes a key in small letters and embeds it in capitals (yk55)", async () => {
+  const e = commandEnv("!jira abc-123");
+  await e.enter();
+  assert.deepEqual(e.statuses, []);
+  assert.deepEqual(e.calls, [["ABC-123", { fill: "L1", seen: [{ type: "text", text: "!jira abc-123" }] }, undefined]]);
+});
+
+/** An instance whose Settings panel stays open after a Save: it loads first and is unloaded once the next instance has loaded (`over`). `save` is its panel's Save. */
+function oldPanel() {
+  const old = embedEnv({ seed: { notes: { n1: [] } } });
+  /** @param {ReturnType<typeof heldRound>["e"]} live */
+  const over = (live) => {
+    old.p.getConfiguration = live.p.getConfiguration;
+    old.p.data.getPluginByGuid = (/** @type {string} */ g) => live.p.data.getPluginByGuid(g);
+    old.p.onUnload();
+  };
+  return { ...old, over, save: (/** @type {any} */ next) => Plugin.prototype.owner.call(old.p).saveSettings(next) };
+}
+
+test("an unchanged save stores nothing, lets the running round finish and sets no mark (u478)", async () => {
+  let stored = 0;
+  const { e, go } = heldRound(() => (stored++, true));
+  delete /** @type {any} */ (globalThis)[FILL];
+  const running = e.p.runRefresh(true);
+  await tick();
+  assert.equal(await e.p.saveSettings(readConfig(e.p.liveConf())), true);
+  go();
+  await running;
+  assert.equal(stored, 0);
+  assert.equal(FILL in globalThis, false);
+  assert.deepEqual(e.store.resultEntries.map((/** @type {any} */ w) => w.guid), ["n1"], "the round wrote its result");
+});
+
+test("a changed site, template, level or field list sets the mark; no change and a removal alone set none (u2jf)", async () => {
+  const t1 = queryTarget("t1", "n1");
+  const fields = { ...DEFAULT_FIELDS, extended: [] };
+  for (const [over, set] of /** @type {Array<[Record<string, any>, boolean]>} */ ([[{ site: "example.atlassian.net" }, true], [{ template: "%key%" }, true], [{ level: "complete" }, true], [{ fields }, true], [{}, false], [{ targets: [] }, false]])) {
+    const e = jqlEnv("x", { targets: [t1], real: true });
+    delete /** @type {any} */ (globalThis)[FILL];
+    await e.p.saveSettings({ ...readConfig(e.p.liveConf()), ...over });
+    assert.equal(FILL in globalThis, set, JSON.stringify(over));
+  }
+});
+
+test("a save from the panel of an unloaded instance waits for the live instance's write of the note, and a removal leaves the mark while its round runs (ikam, u2jf)", async () => {
+  const old = oldPanel();
+  const { e, go } = heldRound(() => true);
+  old.over(e);
+  /** @type {() => void} */ let release = () => {};
+  const earlier = new Promise((r) => { release = () => r(undefined); });
+  const write = e.store.results.write;
+  /** @type {any} */ (e.store.results).write = async (/** @type {string} */ g, /** @type {any} */ entries) => { await earlier; return write(g, entries); };
+  let stored = 0;
+  e.p.data.getPluginByGuid = () => ({ getConfiguration: e.p.getConfiguration, saveConfiguration: async () => (stored++, true) });
+  const running = e.p.runRefresh(true);
+  await tick();
+  const saving = old.save({ ...readConfig(e.p.liveConf()), targets: [] });
+  await tick();
+  assert.equal(stored, 0, "the config is not saved before the clear");
+  release();
+  await saving;
+  go();
+  await running;
+  assert.deepEqual(e.store.resultEntries, [{ guid: "n1", entries: [] }], "the clear alone");
+  assert.deepEqual(old.store.resultEntries, [], "the unloaded instance writes nothing");
+  assert.equal(FILL in globalThis, true);
+});
+
+test("while the live instance saves, its round is refused and so is a second save from the old panel (ikam, u2jf)", async () => {
+  const old = oldPanel();
+  const { e, go } = heldRound(() => true);
+  go(); // a round that wrongly starts must end, not hang the test
+  old.over(e);
+  /** @type {() => void} */ let stored = () => {};
+  e.p.data.getPluginByGuid = () => ({ getConfiguration: e.p.getConfiguration, saveConfiguration: () => new Promise((r) => { stored = () => r(true); }) });
+  const saving = old.save({ ...readConfig(e.p.liveConf()), template: "%key%" });
+  await tick();
+  e.statuses.length = 0;
+  await e.p.runRefresh(true);
+  await assert.rejects(old.save(readConfig(e.p.liveConf())), /another save is running/);
+  stored();
+  await saving;
+  assert.deepEqual(e.statuses, ["Jira: a settings change is being saved; try again in a moment"]);
+});
+
+test("with no loaded instance a save runs in the instance that was asked (u2jf)", async () => {
+  const e = jqlEnv("x", { real: true });
+  e.p.onUnload();
+  assert.equal(await Plugin.prototype.owner.call(e.p).saveSettings({ ...e.p.cfg, template: "%key%" }), true);
+  assert.deepEqual(e.order, ["save"]);
+});
+
+test("an unchanged save lifts authHalt, sets the ok icon and starts a due round (u478)", async () => {
+  const { e, go } = heldRound(() => true);
+  go();
+  /** @type {Array<[string, any]>} */ const shown = [];
+  e.p.setStatus = (/** @type {string} */ t, /** @type {any} */ tone) => shown.push([t, tone]);
+  e.p.session.authHalt = true;
+  assert.equal(await e.p.saveSettings(readConfig(e.p.liveConf())), true);
+  assert.equal(e.p.session.authHalt, false);
+  assert.deepEqual(shown[0], ["Jira: ready", "ok"]);
+  await tick();
+  assert.deepEqual(e.store.resultEntries.map((/** @type {any} */ w) => w.guid), ["n1"]);
 });

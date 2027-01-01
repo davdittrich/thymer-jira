@@ -34,8 +34,8 @@ const JITTER_MAX_MS = 2_000;
 /** @typedef {"auth" | "bad-request" | "cancelled" | "cloud-id" | "forbidden" | "invalid-reply" | "missing" | "network" | "rate" | "server"} Kind */
 
 /**
- * The narrow slice of fetch the client uses, so tests can stub it. Production injects
- * `globalThis.fetch`; everything else (`now`, `sleep`) defaults to the real one.
+ * The narrow slice of fetch the client uses, so tests can stub it. `fetch`, `now` and
+ * `sleep` default to the real ones.
  * @typedef {(url: string, init: { method: string; headers: Record<string, string>; redirect: "error"; signal: AbortSignal }) =>
  *   Promise<{ ok: boolean; status: number; url?: string; redirected?: boolean; text: () => Promise<string>; headers: { get: (name: string) => string | null } }>} FetchLike
  */

@@ -1,7 +1,7 @@
 // @ts-check
 // Per-device secrets: the token and the cloud ID live only in this device's localStorage,
-// under one key, behind four functions. Adapted from ../thymer-todo/src/device.js. The
-// plugin must not call anything else here, and no other module may store auth elsewhere.
+// under one key. Adapted from ../thymer-todo/src/device.js. No other module may store auth
+// elsewhere.
 
 import { normalizeSite } from "./issue.js";
 
@@ -29,9 +29,9 @@ export function writeAuth(auth) {
   localStorage.setItem(AUTH_KEY, JSON.stringify({ site: auth.site, token: auth.token, cloudId: auth.cloudId ?? "" }));
 }
 
-/** Deletes the stored token: the settings' Clear token button and its command. */
 /** Clears on this device since load: a Clear with nothing stored leaves no value to compare, so a writer compares this count too (uwio). */
 let clears = 0;
+/** Deletes the stored token: the settings' Clear token button and its command. */
 export const clearAuth = () => { clears++; localStorage.removeItem(AUTH_KEY); };
 /** The clear count a writer reads beside readAuth(), for replaceAuth's `since`. */
 export const clearCount = () => clears;
@@ -54,11 +54,10 @@ export function replaceAuth(expected, next, since = clears) {
 }
 
 /**
- * The one identity rule (thymer-jira-map / S18): Test connection and Save both reset timeZone,
- * issueCache and notFound through this, so the two handlers can never disagree about what a
- * change is. They used to carry differently written conditions — Save counted a re-typed
- * identical token as a change, Test did not. It lives beside replaceAuth because Paste and the
- * plugin's cancel signal read it too (by7.34). test/settings.test.js pins it.
+ * The one identity rule (thymer-jira-map / S18): sessionAuth resets the session through this.
+ * A re-typed identical token is no change.
+ * It lives beside replaceAuth because Paste and the plugin's cancel signal read it too (by7.34).
+ * test/settings.test.js pins it.
  * @param {Auth | null} stored the auth read before the change
  * @param {string} site the normalized site being saved or tested
  * @param {string} token the effective token: the typed one, or the stored one when the field is empty
@@ -68,6 +67,26 @@ export function replaceAuth(expected, next, since = clears) {
 export function identityChanged(stored, site, token, cloudId) {
   if (!stored || normalizeSite(stored.site) !== site || stored.token !== token) return true;
   return cloudId !== undefined && (cloudId ?? "") !== (stored.cloudId ?? "");
+}
+
+/**
+ * The one reader of the auth for a call or a gate. The session remembers the auth it last used, so
+ * a token, site or cloud ID that the Settings panel of an old instance stored (ub82) resets this one
+ * too: the time zone, cached issues, not-found keys and the halt belong to the old identity.
+ * A cloud ID stored beside a pair that had none is a lookup, not a change (yz8).
+ * @param {import("../plugin.js").Session} session @param {Auth | null} [auth] @returns {Auth | null} `auth`
+ */
+export function sessionAuth(session, auth = readAuth()) {
+  const used = session.auth;
+  if (!auth) return auth; // a cleared token keeps the last one: the next stored pair is judged against it
+  if (used && identityChanged(auth, normalizeSite(used.site), used.token, used.cloudId)) {
+    session.timeZone = null;
+    session.issueCache.clear(); // keys like "ABC-1" can exist in two sites (thymer-jira-xis)
+    session.notFound.clear();
+    session.authHalt = false;
+  }
+  session.auth = auth;
+  return auth;
 }
 
 /** The one status line both Clear token routes report (thymer-jira-ybr). */

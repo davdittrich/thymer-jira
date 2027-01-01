@@ -44,12 +44,12 @@ function harness(opts = {}) {
   /** @type {Array<any>} */ const connects = [];
   /** @type {string[]} */ const statuses = [];
   /** @type {Array<[string, number]>} */ const scheduled = [];
-  /** Every clearLinksWatermark call the journey made on store.state (F-cf917e0aa8). @type {number[]} */ const wmCleared = [];
+  /** Every setWatermark call the journey made on store.state (F-cf917e0aa8). @type {number[]} */ const wmCleared = [];
   /** Every eligibleForPaste line guid the journey asked for (F-1d98caff23). @type {string[]} */ const eligibleCalls = [];
   const session = { issueCache: new Map(), notFound: expiring(NOT_FOUND_TTL_MS), lastIssue: null, timeZone: "UTC", authHalt: false, localCooldownUntil: 0, running: false };
   let auth = opts.auth === undefined ? { site: SITE, token: "tok", cloudId: "cloud-1" } : opts.auth;
   const deps = {
-    // The paste journey touches `lines` and `state.clearLinksWatermark`; the cast carries that until a full Store fake exists.
+    // The paste journey touches `lines` and `state.setWatermark`; the cast carries that until a full Store fake exists.
     store: () => /** @type {any} */ ({ lines: {
       index: () => [],
       add: async (/** @type {string} */ line, /** @type {string} */ key, /** @type {string} */ title) => (added.push({ line, key, title }), true),
@@ -68,7 +68,7 @@ function harness(opts = {}) {
         // JSON.stringify(undefined) is undefined, so a call without segments is false, as in the store (90c).
         return selfWrites.get(line) === JSON.stringify(segments);
       },
-    }, state: { clearLinksWatermark: async () => (wmCleared.push(Date.now()), true) } }),
+    }, state: { setWatermark: async () => (wmCleared.push(Date.now()), true) } }),
     auth: () => auth,
     cfg: () => opts.cfg ?? { site: SITE, template: "%key% %summary%", level: "minimal", targets: [] },
     session,
@@ -380,7 +380,7 @@ test("a link whose index write was refused is reported on the status bar (1lq)",
   await runPaste(h.deps, "L1", 0);
   assert.equal(h.replaced.length, 1, "the link itself was written");
   assert.equal(h.statuses.length, 1);
-  assert.match(h.statuses[0], /not indexed/);
+  assert.equal(h.statuses[0], "Jira: 1 link(s) were written but will not update — delete them and paste again.");
 });
 
 test("a paste of three keys asks Jira in one key-in search (sox0)", async () => {
@@ -412,4 +412,31 @@ test("the paste fetch asks for the minimal level of the configured field sets (k
   const h = harness({ client, cfg: { site: SITE, template: "%key% %summary%", level: "minimal", targets: [], fields } });
   await runPaste(h.deps, "L1", 0);
   assert.deepEqual(client.calls[0].fields, ["summary", "labels", "updated"]);
+});
+
+test("a halted Paste asks again once another instance stored a new token (h4ea)", async () => {
+  let token = "tok-1";
+  const client = gateway({ error: jiraErr("auth") });
+  const h = harness({ client });
+  h.deps.auth = () => ({ site: SITE, token, cloudId: "cloud-1" });
+  await runPaste(h.deps, "L1", 0);
+  await runPaste(h.deps, "L1", 0);
+  assert.equal(client.calls.length, 1);
+  h.session.notFound.set("AB-1", true);
+  token = "tok-2";
+  await runPaste(h.deps, "L1", 0);
+  assert.equal(client.calls.length, 2);
+});
+
+test("a copied link pastes back as one link with one index entry (ahz0)", async () => {
+  const url = `https://${SITE}/browse/AB-1`;
+  const client = gateway({ issues: [mkIssue("AB-1")] });
+  const h = harness({ client, segs: [{ type: "text", text: "[AB-1 title](" }, { type: "link", text: `${url})` }, { type: "text", text: "tail" }] });
+  h.session.notFound.set("AB-1", true); // the title key counts as the URL, not as bare text
+  await runPaste(h.deps, "L1", 0);
+  assert.equal(client.calls.length, 1);
+  assert.equal(h.replaced.length, 1);
+  assert.deepEqual(h.replaced[0].map((s) => s.type), ["linkobj", "text"]);
+  assert.equal(h.replaced[0][0].text.link, url);
+  assert.deepEqual(h.added.map((a) => a.key), ["AB-1"]);
 });

@@ -7,9 +7,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { cloudIdToSave, openSettings, resolveFieldEntries } from "../src/settings.js";
-import { clearAuth, identityChanged, readAuth, writeAuth } from "../src/device.js";
+import { clearAuth, identityChanged, sessionAuth, readAuth, writeAuth } from "../src/device.js";
 import { makeTarget } from "../src/issue.js";
+import { JiraError } from "../src/jira.js";
 import { NOT_FOUND_TTL_MS } from "../src/paste.js";
 import { expiring } from "../src/store.js";
 
@@ -49,6 +51,7 @@ class FakeEl {
   append(...kids) { this.children.push(...kids); }
   /** @param {...any} kids */
   replaceChildren(...kids) { this.children = [...kids]; }
+  focus() { /** @type {any} */ (globalThis.document).activeElement = this; }
 }
 globalThis.document = /** @type {any} */ ({ createElement: (/** @type {string} */ tag) => new FakeEl(tag) });
 
@@ -78,27 +81,34 @@ const button = (/** @type {any} */ root, /** @type {string} */ text) => findAll(
 /** The input carrying the given ariaLabel. */
 const inputByLabel = (/** @type {any} */ root, /** @type {string} */ label) => findAll(root, (el) => el.tag === "input" && el.ariaLabel === label)[0];
 
+/** The text a row shows after `name`, in its Note and Form lines. @param {any} root @param {string} name @returns {string[]} */
+const shown = (root, name) => findAll(root, (el) => el.tag === "label" && el.children[0] === `${name} `).map((el) => el.children[1].textContent);
+
 /**
  * Opens the real settings screen against stub owners; returns the tree and its recorders.
- * @param {{ cfg?: any, storedTargets?: () => any[], saveSettings?: (next: any) => Promise<boolean>, buildJira?: any, openNote?: () => string | null, noteName?: (guid: string) => string }} [opts]
+ * @param {{ cfg?: any, storedTargets?: () => any[], saveSettings?: (next: any) => Promise<boolean>, buildJira?: any, savedSite?: () => string, openNote?: () => string | null, noteName?: (guid: string) => string }} [opts]
  */
 async function openPanel(opts = {}) {
   /** @type {string[]} */ const statuses = [];
   /** The messages marked as no problem, for the status bar icon. @type {string[]} */ const oks = [];
+  /** The tone each message was sent with, in order. @type {Array<string | undefined>} */ const tones = [];
   const session = { issueCache: new Map([["AB-1", { key: "AB-1", fields: { summary: "s" } }]]), notFound: (() => { const n = expiring(NOT_FOUND_TTL_MS); n.set("UTF-8", true); return n; })(), lastIssue: null, timeZone: /** @type {any} */ ("UTC"), authHalt: false, localCooldownUntil: 0, running: false };
   const owner = {
-    cfg: () => opts.cfg ?? { site: SITE_A, template: "%key% %summary%", level: "minimal", targets: [] },
+    // A fresh object per read, as readConfig answers; storedTargets and savedSite override one part of the live config.
+    stored: () => {
+      const base = opts.cfg ?? { site: SITE_A, template: "%key% %summary%", level: "minimal", targets: [] };
+      return { ...base, site: opts.savedSite?.() ?? base.site, targets: opts.storedTargets?.() ?? base.targets };
+    },
     buildJira: opts.buildJira ?? (async () => ({ cloudId: "cloud-1", me: async () => ({ displayName: "Dee" }) })),
     saveSettings: opts.saveSettings ?? (async () => true),
-    storedTargets: opts.storedTargets ?? (() => opts.cfg?.targets ?? []),
     openNote: opts.openNote ?? (() => null),
     noteName: opts.noteName ?? ((/** @type {string} */ g) => `Note ${g}`),
     describe: (/** @type {any} */ e) => `Jira: ${String(e?.message ?? e)}`,
-    setStatus: (/** @type {string} */ t, /** @type {string | undefined} */ tone) => { statuses.push(t); if (tone === "ok") oks.push(t); },
+    setStatus: (/** @type {string} */ t, /** @type {string | undefined} */ tone) => { statuses.push(t); tones.push(tone); if (tone === "ok") oks.push(t); },
   };
   const root = new FakeEl("div");
   await openSettings(owner, /** @type {any} */ ({ getElement: () => root, setTitle: () => {} }), /** @type {any} */ (session));
-  return { root, session, statuses, oks };
+  return { root, session, statuses, oks, tones };
 }
 
 /** Types into a field and fires its input handler. @param {any} el @param {string} v */
@@ -165,14 +175,17 @@ test("Test connection resets the session only when the identity changes (map)", 
   const a = await openPanel(); // same site, empty token field: the stored pair stays the identity
   button(a.root, "Test connection").onclick();
   await flush();
+  sessionAuth(a.session);
   assert.equal(a.session.timeZone, "UTC"); // caches survive an unchanged identity
   assert.equal(a.session.issueCache.size, 1);
   assert.equal(a.session.notFound.size, 1);
 
   const b = await openPanel();
+  sessionAuth(b.session); // the plugin used the stored pair before the test
   type(inputByLabel(b.root, "API token"), "t2");
   button(b.root, "Test connection").onclick();
   await flush();
+  sessionAuth(b.session); // the next gate read of the plugin
   assert.equal(b.session.timeZone, null); // a new token re-reads timeZone from me()…
   assert.equal(b.session.issueCache.size, 0); // …and drops the old org's cached issues (thymer-jira-xis)
   assert.equal(b.session.notFound.size, 0);
@@ -210,8 +223,8 @@ test("Save refuses two targets on one note, then saves with distinct notes (kvl7
   /** @type {any[]} */ const saved = [];
   /** @type {string | null} */ let open = "n1";
   const { root, statuses } = await openPanel({ saveSettings: async (next) => (saves++, saved.push(next), true), openNote: () => open });
-  button(root, "Add target").onclick();
-  button(root, "Add target").onclick();
+  button(root, "Add query").onclick();
+  button(root, "Add query").onclick();
   const jqls = findAll(root, (el) => el.tag === "input" && el.ariaLabel === "JQL");
   assert.equal(jqls.length, 2);
   type(jqls[0], "project = A");
@@ -222,7 +235,7 @@ test("Save refuses two targets on one note, then saves with distinct notes (kvl7
   button(root, "Save").onclick();
   await flush();
   assert.equal(saves, 0); // refused before any write: two queries on one note would fight over its region
-  assert.match(statuses.at(-1) ?? "", /Two sync targets share one note/);
+  assert.match(statuses.at(-1) ?? "", /Two queries share one note — give each query its own note before saving\./);
   assert.deepEqual(readAuth(), { site: SITE_A, token: "tok-a", cloudId: "cloud-1" }); // nothing was touched
 
   open = "n2";
@@ -239,30 +252,30 @@ test("Save refuses a target without a note or without a JQL (kvl7.6)", async () 
   writeAuth({ site: SITE_A, token: "tok-a", cloudId: "cloud-1" });
   let saves = 0;
   const { root, statuses } = await openPanel({ saveSettings: async () => (saves++, true) });
-  button(root, "Add target").onclick();
+  button(root, "Add query").onclick();
   type(findAll(root, (el) => el.tag === "input" && el.ariaLabel === "JQL")[0], "project = A"); // a JQL and no note
   button(root, "Save").onclick();
   await flush();
   assert.equal(saves, 0);
-  assert.match(statuses.at(-1) ?? "", /missing its JQL query or its note/);
+  assert.match(statuses.at(-1) ?? "", /A query is missing its JQL or its note — complete it or select Remove before saving\./);
 });
 
 test("Use the open note writes the guid owner.openNote() returned, shows its name, and says so when none is open (kvl7.6)", async () => {
   /** @type {string | null} */ let open = null;
   const { root, statuses } = await openPanel({ openNote: () => open, noteName: (g) => (g === "n7" ? "Sprint 7" : "") });
-  button(root, "Add target").onclick();
+  button(root, "Add query").onclick();
   findAll(root, (el) => el.tag === "button" && el.textContent === "Use the open note")[0].onclick();
   assert.match(statuses.at(-1) ?? "", /no open note/i); // nothing is open: note stays unchanged
-  assert.equal(findAll(root, (el) => el.ariaLabel === "Result note")[0].textContent, "No note chosen");
+  assert.equal(shown(root, "Note")[0], "No note chosen");
   open = "n7";
   findAll(root, (el) => el.tag === "button" && el.textContent === "Use the open note")[0].onclick();
-  assert.equal(findAll(root, (el) => el.ariaLabel === "Result note")[0].textContent, "Sprint 7");
+  assert.equal(shown(root, "Note")[0], "Sprint 7");
 });
 
 test("a target's level select offers default first and a new target starts on default (kvl7.6)", async () => {
   const { root } = await openPanel();
-  button(root, "Add target").onclick();
-  const sel = findAll(root, (el) => el.tag === "select" && el.ariaLabel === "Target level")[0];
+  button(root, "Add query").onclick();
+  const sel = findAll(root, (el) => el.tag === "select" && el.ariaLabel === "Query level")[0];
   assert.deepEqual(sel.children.map((/** @type {any} */ o) => o.value), ["default", "minimal", "extended", "complete"]);
   assert.equal(sel.children.find((/** @type {any} */ o) => o.selected).value, "default");
   assert.equal(findAll(root, (el) => el.ariaLabel === "Collection").length, 0); // no collection picker remains
@@ -428,6 +441,49 @@ test("a cloud ID a round stores during Test connection does not fail the test; a
   assert.ok(b.statuses.some((s) => /stored token changed/.test(s)), JSON.stringify(b.statuses));
 });
 
+/** Presses Save with a changed level and holds its field lookup. @param {string} [typed] a token typed into the field */
+async function heldSave(typed) {
+  const g = gate();
+  /** @type {any[]} */ const saved = [];
+  const p = await openPanel({ saveSettings: async (next) => (saved.push(next), true), buildJira: async () => ({ cloudId: "cloud-A", fields: async () => (await g.p, KNOWN) }) });
+  if (typed) type(inputByLabel(p.root, "API token"), typed);
+  type(inputByLabel(p.root, "Fields extended"), "Priority");
+  button(p.root, "Save").onclick();
+  await flush();
+  return { ...p, saved, reply: async () => { g.open(); await flush(); } };
+}
+const REFUSED = "The stored token changed during the save; nothing was saved.";
+
+test("a Clear token while Save waits for the field list stores nothing (security guard, dors)", async () => {
+  writeAuth(STORED_A);
+  const a = await heldSave();
+  button(a.root, "Clear token").onclick();
+  await a.reply();
+  assert.equal(readAuth(), null);
+  assert.deepEqual(a.saved, []);
+  assert.equal(a.statuses.at(-1), REFUSED);
+});
+
+test("a Clear token during a first Save leaves no typed token stored (security guard, dors)", async () => {
+  clearAuth();
+  const a = await heldSave("tok-1");
+  clearAuth(); // the command: nothing to remove, yet it states intent
+  await a.reply();
+  assert.equal(readAuth(), null);
+  assert.deepEqual(a.saved, []);
+  assert.equal(a.statuses.at(-1), REFUSED);
+});
+
+test("a token stored while Save waits for the field list is not overwritten (security guard, dors)", async () => {
+  writeAuth(STORED_A);
+  const a = await heldSave();
+  writeAuth({ ...STORED_A, token: "tok-1" });
+  await a.reply();
+  assert.equal(readAuth()?.token, "tok-1");
+  assert.deepEqual(a.saved, []);
+  assert.equal(a.statuses.at(-1), REFUSED);
+});
+
 // ---------------------------------------------------------------- kvl7.22: the fields of each level
 
 const KNOWN = [{ id: "summary", name: "Summary" }, { id: "status", name: "Status" }, { id: "labels", name: "Labels" }, { id: "priority", name: "Priority" }, { id: "customfield_10016", name: "Story Points" }];
@@ -449,6 +505,23 @@ test("resolveFieldEntries matches an id first, then a name ignoring case, and ke
   assert.match("warnings" in kept ? kept.warnings[0] : "", /customfield_10010/);
   assert.deepEqual(resolveFieldEntries("Labels, nope", KNOWN), { refused: "nope" });
   assert.deepEqual(resolveFieldEntries(" , ", KNOWN), { list: [], warnings: [] }, "empty entries vanish");
+});
+
+const TWO_TEAMS = [{ id: "customfield_1", name: "Team" }, { id: "customfield_2", name: "Team" }, { id: "summary", name: "Summary" }];
+
+test("resolveFieldEntries keeps the stored id of a doubled name on a later edit (sekf)", () => {
+  const stored = [{ id: "customfield_2", name: "Team" }];
+  assert.deepEqual(resolveFieldEntries("Team, Summary", TWO_TEAMS, stored), { list: [{ id: "customfield_2", name: "Team" }, { id: "summary", name: "Summary" }], warnings: [] });
+});
+
+test("resolveFieldEntries gives each stored field once, so a doubled name keeps both (sekf)", () => {
+  const stored = [{ id: "customfield_1", name: "Team" }, { id: "customfield_2", name: "Team" }];
+  assert.deepEqual(resolveFieldEntries("Team, Team", TWO_TEAMS, stored), { list: [{ id: "customfield_1", name: "Team" }, { id: "customfield_2", name: "Team" }], warnings: [] });
+});
+
+test("resolveFieldEntries ignores a stored id the site no longer lists, and resolves the name in known (sekf)", () => {
+  const stored = [{ id: "customfield_9", name: "Team" }];
+  assert.deepEqual(resolveFieldEntries("Team", TWO_TEAMS, stored), { list: [{ id: "customfield_1", name: "Team" }], warnings: [] });
 });
 
 test("Save resolves a changed input once through fields(): Story Points becomes its id (kvl7.22)", async () => {
@@ -511,8 +584,8 @@ test("the inputs open with each level's names and a preview line shows the effec
 
 // ---------------------------------------------------------------- kvl7.24: the panel merge
 
-/** @param {string} id @param {string} note */
-const target = (id, note) => ({ id, jql: `project = ${id}`, level: "default", note });
+/** @param {string} id @param {string} note @param {string} [form] */
+const target = (id, note, form = "list") => ({ id, jql: `project = ${id}`, level: "default", note, form });
 
 /** A panel opened over `stored` (the config at open); `later()` is what the stored config holds at Save. @param {any[]} stored @param {() => any[]} [later] */
 async function mergePanel(stored, later = () => stored) {
@@ -528,15 +601,73 @@ async function mergePanel(stored, later = () => stored) {
   return { ...p, saved, reads: () => reads };
 }
 
+test("a target's form shows as text in its row and survives Save; a new target is a list (kvl7.25)", async () => {
+  const p = await mergePanel([target("t1", "n1", "table")]);
+  const forms = () => shown(p.root, "Form");
+  assert.deepEqual(forms(), ["table"]);
+  button(p.root, "Add query").onclick();
+  assert.deepEqual(forms(), ["table", "list"]);
+  button(p.root, "Save").onclick();
+  await flush();
+  assert.deepEqual(p.saved[0].targets, [target("t1", "n1", "table")], "the empty new row goes quietly, the table row keeps its form");
+});
+
 test("Save keeps a target a line command stored while the panel was open (F24-2, kvl7.24)", async () => {
   /** @type {any[]} */ let stored = [target("t1", "n1")];
   const p = await mergePanel(stored, () => stored);
-  assert.equal(p.reads(), 0, "nothing is read at open");
+  assert.equal(p.reads(), 1, "one read at open, which the panel draws");
   stored = [target("t1", "n1"), target("cmd", "n9")]; // the command saves while the panel is open
   button(p.root, "Save").onclick();
   await flush();
-  assert.equal(p.reads(), 1, "the stored targets are read at Save");
+  assert.equal(p.reads(), 3, "read at Save for the merge, and again after it for the next baseline");
   assert.deepEqual(p.saved[0].targets.map((/** @type {any} */ t) => t.id), ["t1", "cmd"]);
+});
+
+test("Save keeps a target that is stored while the field lookup runs (data-loss guard, ub82)", async () => {
+  let stored = [target("t1", "n1")];
+  clearAuth();
+  writeAuth({ site: SITE_A, token: "tok-test", cloudId: "cloud-1" });
+  /** @type {any[]} */ const saved = [];
+  const p = await openPanel({
+    cfg: { site: SITE_A, template: "%key%", level: "minimal", targets: stored },
+    storedTargets: () => stored,
+    saveSettings: async (next) => (saved.push(next), true),
+    buildJira: async () => ({ cloudId: "cloud-1", fields: async () => { stored = [...stored, target("cmd", "n9")]; return KNOWN; } }),
+  });
+  type(inputByLabel(p.root, "Fields extended"), "Priority");
+  button(p.root, "Save").onclick();
+  await flush();
+  assert.deepEqual(saved[0]?.targets.map((/** @type {any} */ t) => t.id), ["t1", "cmd"]);
+});
+
+test("a query that a command replaced while the panel was open stays when its row is unedited; an edited row wins (data-loss guard, ub82)", async () => {
+  const replaced = { ...target("t1", "n1", "table"), jql: "project = NEW" };
+  for (const edit of [false, true]) {
+    let stored = [target("t1", "n1")];
+    const p = await mergePanel(stored, () => stored);
+    stored = [replaced];
+    if (edit) type(inputByLabel(p.root, "JQL"), "project = MINE");
+    button(p.root, "Save").onclick();
+    await flush();
+    assert.deepEqual(p.saved[0].targets, [edit ? { ...target("t1", "n1"), jql: "project = MINE" } : replaced]);
+  }
+});
+
+test("a second Save in the same panel keeps a target that the first one added, once (ub82)", async () => {
+  clearAuth();
+  writeAuth({ site: SITE_A, token: "tok-test", cloudId: "cloud-1" });
+  /** @type {any[]} */ const saved = [];
+  const { root } = await openPanel({
+    cfg: { site: SITE_A, template: "%key%", level: "minimal", targets: [] },
+    storedTargets: () => saved.at(-1)?.targets ?? [],
+    saveSettings: async (next) => (saved.push(next), true),
+    openNote: () => "n5",
+  });
+  button(root, "Add query").onclick();
+  type(inputByLabel(root, "JQL"), "project = ADDED");
+  button(root, "Use the open note").onclick();
+  for (let i = 0; i < 2; i++) { button(root, "Save").onclick(); await flush(); }
+  assert.deepEqual(saved.map((n) => n.targets.length), [1, 1], "the second Save is neither refused nor doubled");
 });
 
 test("Save of an unchanged panel over a stored target without an id saves it once and is not refused (kvl7.30)", async () => {
@@ -552,22 +683,333 @@ test("Save of an unchanged panel over a stored target without an id saves it onc
 
 test("a target removed in the panel stays removed although the stored config still holds it (F24-2, kvl7.24)", async () => {
   const stored = [target("t1", "n1"), target("t2", "n2")];
-  const p = await mergePanel(stored, () => [...stored, target("cmd", "n9")]);
+  let live = stored;
+  const p = await mergePanel(stored, () => live);
+  live = [...stored, target("cmd", "n9")]; // stored while the panel is open
   button(p.root, "Remove").onclick(); // the first row, t1
   button(p.root, "Save").onclick();
   await flush();
   assert.deepEqual(p.saved[0].targets.map((/** @type {any} */ t) => t.id), ["t2", "cmd"]);
 });
 
-test("Add target makes the row makeTarget builds (kvl7.35)", async () => {
+/** A panel whose stored config is what the last Save wrote; `store()` changes it the way a line command does. `hold` runs while a save is pending. @param {any[]} initial @param {() => Promise<unknown>} [hold] */
+async function savingPanel(initial, hold = async () => {}) {
+  clearAuth();
+  writeAuth({ site: SITE_A, token: "tok-1", cloudId: "cloud-1" });
+  /** @type {any[]} */ const saved = [];
+  let stored = initial;
+  const p = await openPanel({
+    cfg: { site: SITE_A, template: "%key%", level: "minimal", targets: initial },
+    storedTargets: () => stored,
+    saveSettings: async (next) => { await hold(); saved.push(structuredClone(next)); stored = structuredClone(next.targets); return true; },
+    openNote: () => "n5",
+  });
+  const save = async () => { button(p.root, "Save").onclick(); await flush(); };
+  return { ...p, saved, save, store: (/** @type {any[]} */ next) => { stored = next; } };
+}
+
+test("a row added, saved and removed stays removed at the next Save (5yry)", async () => {
+  const p = await savingPanel([]);
+  button(p.root, "Add query").onclick();
+  type(inputByLabel(p.root, "JQL"), "project = ADDED");
+  button(p.root, "Use the open note").onclick();
+  await p.save();
+  button(p.root, "Remove").onclick();
+  await p.save();
+  assert.deepEqual(p.saved[1].targets, []);
+});
+
+test("a level changed, saved and changed back is saved (data-loss guard, 5yry)", async () => {
+  const p = await savingPanel([target("t1", "n1")]);
+  const level = () => findAll(p.root, (el) => el.tag === "select" && el.ariaLabel === "Query level")[0];
+  pick(level(), "complete");
+  await p.save();
+  pick(level(), "default");
+  await p.save();
+  assert.equal(p.saved[1].targets[0].level, "default");
+});
+
+test("a target a line command stored before the first Save is shown and survives the second (data-loss guard, 5yry)", async () => {
+  const p = await savingPanel([target("t1", "n1")]);
+  p.store([target("t1", "n1"), target("cmd", "n9")]);
+  await p.save();
+  assert.equal(findAll(p.root, (el) => el.ariaLabel === "JQL").length, 2);
+  await p.save();
+  assert.deepEqual(p.saved[1].targets, [target("t1", "n1"), target("cmd", "n9")]);
+});
+
+test("a query a line command replaced before the first Save is shown and survives the second (data-loss guard, 5yry)", async () => {
+  const replaced = { ...target("t1", "n1"), jql: "project = NEW" };
+  const p = await savingPanel([target("t1", "n1")]);
+  p.store([replaced]);
+  await p.save();
+  assert.equal(inputByLabel(p.root, "JQL").value, "project = NEW");
+  await p.save();
+  assert.deepEqual(p.saved[1].targets, [replaced]);
+});
+
+test("a row edited or removed while a Save runs keeps that change (data-loss guard, 5yry)", async () => {
+  let g = gate();
+  const p = await savingPanel([target("t1", "n1"), target("t2", "n2")], () => g.p);
+  button(p.root, "Save").onclick();
+  await flush();
+  type(inputByLabel(p.root, "JQL"), "project = MINE");
+  findAll(p.root, (el) => el.tag === "button" && el.textContent === "Remove")[1].onclick();
+  g.open();
+  await flush();
+  assert.equal(inputByLabel(p.root, "JQL").value, "project = MINE");
+  g = gate();
+  g.open();
+  await p.save();
+  assert.deepEqual(p.saved[1].targets, [{ ...target("t1", "n1"), jql: "project = MINE" }]);
+});
+
+test("Add query makes the row makeTarget builds (kvl7.35)", async () => {
   clearAuth();
   writeAuth({ site: SITE_A, token: "tok", cloudId: "cloud-1" });
   /** @type {any[]} */ const saved = [];
   const { root } = await openPanel({ saveSettings: async (next) => (saved.push(next), true), openNote: () => "n5" });
-  button(root, "Add target").onclick();
+  button(root, "Add query").onclick();
   findAll(root, (el) => el.tag === "button" && el.textContent === "Use the open note")[0].onclick();
   type(findAll(root, (el) => el.tag === "input" && el.ariaLabel === "JQL")[0], "project = X");
   button(root, "Save").onclick();
   await flush();
   assert.deepEqual(saved[0].targets[0], makeTarget({ id: saved[0].targets[0].id, jql: "project = X", note: "n5" }, 0));
+});
+
+// ---------------------------------------------------------------- fwsf: focus, names and contrast
+
+/** @param {any} root @param {string} text */
+const buttons = (root, text) => findAll(root, (el) => el.tag === "button" && el.textContent === text);
+const focused = () => /** @type {any} */ (globalThis.document).activeElement;
+
+test("each query row is a group named by its position, and Note and Form keep their text readable (fwsf)", async () => {
+  const p = await mergePanel([target("t1", "n1"), target("t2", "n2")]);
+  const groups = () => findAll(p.root, (el) => el.role === "group").map((el) => el.ariaLabel);
+  assert.deepEqual(groups(), ["Query 1", "Query 2"]);
+  assert.deepEqual(findAll(p.root, (el) => el.tag === "span" && el.ariaLabel !== undefined), []);
+  buttons(p.root, "Remove")[0].onclick();
+  assert.deepEqual(groups(), ["Query 1"]);
+});
+
+test("Use the open note changes its row and keeps the button, so the focus stays (fwsf)", async () => {
+  const { root } = await openPanel({ openNote: () => "n7" });
+  button(root, "Add query").onclick();
+  const use = button(root, "Use the open note");
+  use.onclick();
+  assert.deepEqual(shown(root, "Note"), ["Note n7"]);
+  assert.equal(button(root, "Use the open note"), use);
+});
+
+test("Remove moves the focus to the next row's Remove, or to Add query (fwsf)", async () => {
+  const p = await mergePanel([target("t1", "n1"), target("t2", "n2"), target("t3", "n3")]);
+  buttons(p.root, "Remove")[1].onclick();
+  assert.equal(focused(), buttons(p.root, "Remove")[1]);
+  buttons(p.root, "Remove")[1].onclick(); // the last row
+  assert.equal(focused(), button(p.root, "Add query"));
+});
+
+test("Clear token moves the focus to the token field, since it hides itself (fwsf)", async () => {
+  writeAuth(STORED_A);
+  const { root } = await openPanel();
+  button(root, "Clear token").onclick();
+  assert.equal(focused(), inputByLabel(root, "API token"));
+});
+
+test("Test connection and Save stay focusable while they run: aria-disabled, not disabled (fwsf)", async () => {
+  for (const label of ["Test connection", "Save"]) {
+    writeAuth(STORED_A);
+    const g = gate();
+    const { root } = await openPanel({ saveSettings: async () => (await g.p, true), buildJira: async () => ({ cloudId: "cloud-A", me: async () => (await g.p, {}) }) });
+    const btn = button(root, label);
+    btn.onclick();
+    await flush();
+    assert.equal(btn.ariaDisabled, "true", label);
+    assert.ok(!btn.disabled, `${label} lost the focus by disabled`);
+    g.open();
+    await flush();
+    assert.equal(btn.ariaDisabled, null, label);
+  }
+});
+
+test("no theme colour is fixed in the panel styles (fwsf)", () => {
+  assert.doesNotMatch(readFileSync(new URL("../src/settings.js", import.meta.url), "utf8"), /#[0-9a-f]{3,8}\b/i);
+});
+
+// ---------------------------------------------------------------- gexs: the first setup names the next step
+
+const NOT_HOST = "The site is not a host name. Enter it like example.atlassian.net.";
+const NO_CLOUD = "Saved. Warning: No cloud ID is stored, so tickets may not sync: select Test connection.";
+
+/** Opens the panel, types the site and a token, clicks `label` and returns what it left. @param {string} label @param {string} site @param {Parameters<typeof openPanel>[0]} [opts] */
+async function clickWith(label, site, opts) {
+  clearAuth();
+  const p = await openPanel(opts);
+  type(inputByLabel(p.root, "Site"), site);
+  type(inputByLabel(p.root, "API token"), "tok-1");
+  button(p.root, label).onclick();
+  await flush();
+  return p;
+}
+
+test("a filled site that is no host name is named as such, and writes no auth and no config (gexs)", async () => {
+  for (const label of ["Test connection", "Save"]) {
+    for (const site of ["example", "https://", "ex ample.atlassian.net"]) {
+      let touched = 0;
+      const p = await clickWith(label, site, { saveSettings: async () => (touched++, true), buildJira: async () => (touched++, { cloudId: "cloud-1", me: async () => ({}) }) });
+      assert.deepEqual(p.statuses, [NOT_HOST], `${label} ${site}`);
+      assert.equal(readAuth(), null, `${label} ${site}`);
+      assert.equal(touched, 0, `${label} ${site}`);
+    }
+  }
+});
+
+test("an empty site keeps its own text (gexs)", async () => {
+  assert.deepEqual((await clickWith("Save", "  ")).statuses, ["Enter the site first."]);
+  assert.deepEqual((await clickWith("Test connection", "")).statuses, ["Enter the site and a token first."]);
+});
+
+test("a failed cloud ID lookup says where the cloud ID is (gexs)", async () => {
+  const p = await clickWith("Test connection", "https://example.atlassian.net/jira", { buildJira: async () => { throw new JiraError("cloud-id", "no"); } });
+  assert.deepEqual(p.statuses, ["Thymer could not look up the cloud ID. Open https://example.atlassian.net/_edge/tenant_info in a browser, copy the cloudId value into Cloud ID, then select Test connection again."]);
+});
+
+test("a passed test asks for Save only while another site is saved, read at the time of the test (gexs)", async () => {
+  let saved = "";
+  const p = await clickWith("Test connection", SITE_B, { savedSite: () => saved });
+  assert.equal(p.statuses.at(-1), `Connected as Dee. Links will open https://${SITE_B}. Select Save to finish.`);
+  saved = `https://${SITE_B}/`;
+  button(p.root, "Test connection").onclick();
+  await flush();
+  assert.equal(p.statuses.at(-1), "Connected as Dee.");
+});
+
+test("Save warns when no cloud ID is stored after it (gexs)", async () => {
+  const bare = await clickWith("Save", SITE_B);
+  assert.equal(bare.statuses.at(-1), NO_CLOUD);
+  assert.deepEqual(bare.oks, []);
+  // A round that stores the looked-up ID while the save runs leaves nothing to warn about.
+  const filled = await clickWith("Save", SITE_B, { saveSettings: async () => (writeAuth({ site: SITE_B, token: "tok-1", cloudId: "cloud-1" }), true) });
+  assert.equal(filled.statuses.at(-1), "Settings saved.");
+});
+
+// ---------------------------------------------------------------- thymer-jira-5cmi: the panel says the truth after Clear token, and names the note
+
+test("Clear token while Save waits: Saved says the token was cleared, with no cloud ID warning (thymer-jira-5cmi)", async () => {
+  writeAuth(STORED_A);
+  /** @type {any} */ let p;
+  p = await openPanel({ saveSettings: async () => (button(p.root, "Clear token").onclick(), true) });
+  type(inputByLabel(p.root, "API token"), "tok-1");
+  button(p.root, "Save").onclick();
+  await flush();
+  assert.equal(readAuth(), null);
+  assert.equal(p.statuses.at(-1), "Saved. The token was cleared on this device; enter a new one and select Test connection.");
+  assert.equal(p.tones.at(-1), "problem");
+});
+
+test("Clear token while Save waits keeps the other warnings after the cleared line (thymer-jira-5cmi)", async () => {
+  writeAuth(STORED_A);
+  /** @type {any} */ let p;
+  p = await openPanel({ cfg: { site: SITE_A, template: "%key% %nosuch%", level: "minimal", targets: [] }, saveSettings: async () => (button(p.root, "Clear token").onclick(), true) });
+  type(inputByLabel(p.root, "API token"), "tok-1");
+  button(p.root, "Save").onclick();
+  await flush();
+  assert.match(p.statuses.at(-1) ?? "", /^Saved\. The token was cleared on this device; enter a new one and select Test connection\. Warning: .*known token/);
+  assert.doesNotMatch(p.statuses.at(-1) ?? "", /No cloud ID/);
+});
+
+test("Use the open note names the note and asks for Save, with a keep tone (thymer-jira-5cmi)", async () => {
+  const { root, statuses, tones } = await openPanel({ openNote: () => "n7", noteName: (g) => (g === "n7" ? "Sprint 7" : "") });
+  button(root, "Add query").onclick();
+  button(root, "Use the open note").onclick();
+  assert.equal(statuses.at(-1), "The query will use the note Sprint 7. Select Save to finish.");
+  assert.equal(tones.at(-1), "keep");
+});
+
+test("Use the open note for a note without a name says the open note, with a keep tone (thymer-jira-5cmi)", async () => {
+  const { root, statuses, tones } = await openPanel({ openNote: () => "n7", noteName: () => "" });
+  button(root, "Add query").onclick();
+  button(root, "Use the open note").onclick();
+  assert.equal(statuses.at(-1), "The query will use the open note. Select Save to finish.");
+  assert.equal(tones.at(-1), "keep");
+});
+
+// ---------------------------------------------------------------- fvds: Save never reverts what another panel saved
+
+const CHANGED = "The settings were changed in another panel or on another device. Reopen Settings, then make your change again.";
+
+test("Save refuses when the site, template, level or fields were changed elsewhere, and writes neither auth nor config (data-loss guard, fvds)", async () => {
+  const other = { template: "%key% new", site: SITE_B, level: "complete", fields: { minimal: [], extended: [{ id: "labels", name: "Labels" }], complete: [] } };
+  for (const [key, value] of Object.entries(other)) {
+    clearAuth();
+    writeAuth(STORED_A);
+    /** @type {any[]} */ const saved = [];
+    const live = /** @type {any} */ ({ site: SITE_A, template: "%key%", level: "minimal", targets: [] });
+    const p = await openPanel({ cfg: live, saveSettings: async (next) => (saved.push(next), true) });
+    live[key] = value;
+    type(inputByLabel(p.root, "API token"), "tok-1");
+    button(p.root, "Save").onclick();
+    await flush();
+    assert.deepEqual(saved, [], key);
+    assert.deepEqual(readAuth(), STORED_A, key);
+    assert.equal(p.statuses.at(-1), CHANGED, key);
+  }
+});
+
+test("two own Saves in a row pass although the stored config normalizes the values, and a query stored meanwhile still merges (fvds)", async () => {
+  clearAuth();
+  writeAuth(STORED_A);
+  /** @type {any[]} */ const saved = [];
+  const live = /** @type {any} */ ({ site: SITE_A, template: "%key%", level: "minimal", targets: [] });
+  const p = await openPanel({ cfg: live, saveSettings: async (next) => (saved.push(next), Object.assign(live, next, { template: next.template || "%key% %summary%" }), true) });
+  type(inputByLabel(p.root, "Template"), "");
+  button(p.root, "Save").onclick();
+  await flush();
+  live.targets = [target("cmd", "n9")]; // a line command
+  button(p.root, "Save").onclick();
+  await flush();
+  assert.equal(saved.length, 2);
+  assert.deepEqual(saved[1].targets.map((/** @type {any} */ t) => t.id), ["cmd"]);
+});
+
+// ---------------------------------------------------------------- flpq: the preview before the first sync
+
+/** The template preview line of a panel: the paragraph with its 76px left margin. @param {any} root */
+const previewLine = (root) => findAll(root, (el) => el.tag === "p" && String(el.style).includes("76px"))[0].textContent;
+
+test("with no synced ticket the preview shows the sample issue and follows the typed template (flpq)", async () => {
+  const { root } = await openPanel({ cfg: { site: SITE_A, template: "%key% %summary%", level: "minimal", targets: [] } });
+  assert.equal(previewLine(root), "Example: DEMO-123 Fix the login bug");
+  type(inputByLabel(root, "Template"), "[%key%] %status% / %assignee%");
+  assert.equal(previewLine(root), "Example: [DEMO-123] In Progress / Dee");
+});
+
+test("each known template token renders a non-empty sample value in the preview (flpq)", async () => {
+  const { root } = await openPanel();
+  for (const token of ["key", "summary", "status", "statuscategory", "assignee", "priority", "issuetype", "reporter", "resolution", "fixversion"]) {
+    type(inputByLabel(root, "Template"), `%${token}%`);
+    const shown = previewLine(root);
+    assert.ok(shown.startsWith("Example: ") && shown.length > "Example: ".length && !shown.includes("%"), `${token} shows ${JSON.stringify(shown)}`);
+  }
+});
+
+// ---------------------------------------------------------------- sutq: a field name with a comma
+
+test("a level that holds a field named with a comma opens with its id and takes one more field, keeping the name (sutq)", async () => {
+  clearAuth();
+  writeAuth({ site: SITE_A, token: "sutq-token", cloudId: "cloud-1" });
+  /** @type {any[]} */ const saved = [];
+  const site = [{ id: "summary", name: "Summary" }, { id: "status", name: "Status" }, { id: "labels", name: "Labels" }, { id: "customfield_20001", name: "Impact, customer" }];
+  const fields = { minimal: [{ id: "summary", name: "Summary" }, { id: "status", name: "Status" }], extended: [{ id: "customfield_20001", name: "Impact, customer" }], complete: [] };
+  const p = await openPanel({
+    cfg: { site: SITE_A, template: "%key% %summary%", level: "minimal", targets: [], fields },
+    buildJira: async () => ({ cloudId: "cloud-1", me: async () => ({}), fields: async () => site }),
+    saveSettings: async (next) => (saved.push(next), true),
+  });
+  assert.equal(inputByLabel(p.root, "Fields extended").value, "customfield_20001", "the level shows the id of the comma name");
+  type(inputByLabel(p.root, "Fields extended"), "customfield_20001, Labels");
+  button(p.root, "Save").onclick();
+  await flush();
+  assert.equal(saved.length, 1, p.statuses.at(-1));
+  assert.deepEqual(saved[0].fields.extended, [{ id: "customfield_20001", name: "Impact, customer" }, { id: "labels", name: "Labels" }]);
 });

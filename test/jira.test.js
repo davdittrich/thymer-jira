@@ -266,7 +266,7 @@ test("two clients sharing one pace are spaced by MIN_GAP_MS", async () => {
   const pace = { at: -Infinity, tail: Promise.resolve() };
   let t = 0;
   /** @type {number[]} */ const fetchTimes = [];
-  const fetcher = async (/** @type {string} */ url) => {
+  const fetcher = async () => {
     fetchTimes.push(t);
     return replyOf({ status: 200, body: { accountId: "acc-1" } });
   };

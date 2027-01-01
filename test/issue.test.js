@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { isIssueKey, normalizeSite, redact, unknownTokens, render, linkTitle, keysOf, fieldsFor, browseUrl, linkify, formatJqlTime, withUpdatedFilter, owned, plan, readStamp, resolveLevel, makeTarget, highestLevel, levelFields, fieldText, fieldsMd, stale, DEFAULT_FIELDS, LEVELS, toMarkdown, formatComments, resultSegments } from "../src/issue.js";
+import { isIssueKey, normalizeSite, redact, unknownTokens, render, linkTitle, keysOf, fieldsFor, browseUrl, linkify, formatJqlTime, withUpdatedFilter, owned, plan, readStamp, resolveLevel, makeTarget, highestLevel, levelFields, fieldText, fieldsMd, stale, DEFAULT_FIELDS, toMarkdown, formatComments, resultSegments, tableColumns, tableSignature, resultTable } from "../src/issue.js";
 
 /** A full-field issue for the render tests (shape of a P0.7 fixture). */
 const ISSUE = {
@@ -96,6 +96,17 @@ test("keysOf finds every bare key in a text segment, with offsets", () => {
 test("keysOf finds a key at the start and at the end of a text segment", () => {
   assert.deepEqual(keysOf({ type: "text", text: "PROJ-1 at the start" }, SITE), [{ key: "PROJ-1", start: 0, end: 6 }]);
   assert.deepEqual(keysOf({ type: "text", text: "ends with PROJ-123" }, SITE), [{ key: "PROJ-123", start: 10, end: 18 }]);
+});
+
+test("keysOf skips a key glued to a letter, and keeps a key next to punctuation or Japanese text (hkv2)", () => {
+  /** @param {string} text */
+  const keysIn = (text) => keysOf({ type: "text", text }, SITE).map((k) => k.key);
+  for (const text of ["iOS-17", "macOS-15", "ABC-1st", "überAB-12"]) {
+    assert.deepEqual(keysIn(text), [], `a word glued to a letter gives no key: ${text}`);
+  }
+  for (const text of ["(ABC-1)", "ABC-1,", "ABC-1.", "詳細はABC-1を確認"]) {
+    assert.deepEqual(keysIn(text), ["ABC-1"], `a key next to punctuation or Japanese text: ${text}`);
+  }
 });
 
 test("keysOf ignores hyphenated identifiers and lower-case keys", () => {
@@ -275,15 +286,14 @@ test("owned hashes the level-owned values deterministically", () => {
   assert.notEqual(owned("minimal", { ...FULL, fields: { ...FULL.fields, summary: "T" } }).hash, a.hash);
 });
 
-test("owned values hold the title, and the comments only when the list holds them (kvl7.22)", () => {
-  assert.deepEqual(owned("minimal", FULL).values, { summary: "S" });
-  assert.deepEqual(owned("extended", FULL).values, { summary: "S" });
-  assert.deepEqual(owned("complete", FULL).values.comments, [{ id: "1" }]);
+test("owned holds the title at every level (kvl7.22)", () => {
+  assert.equal(owned("minimal", FULL).summary, "S");
+  assert.equal(owned("extended", FULL).summary, "S");
+  assert.equal(owned("complete", FULL).summary, "S");
 });
 
 test("owned keeps missing structured values as null, never as empty strings", () => {
   const empty = { key: "A-1", fields: {} };
-  assert.deepEqual(owned("complete", empty).values.comments, null);
   // null and [] hash differently, so a ticket that gained its first comment updates
   assert.notEqual(
     owned("complete", empty).hash,
@@ -435,12 +445,166 @@ test("toMarkdown renders cards as [url](url) and attachments once per mediaSingl
   assert.equal(toMarkdown(adf(one)), "[attachment: see Jira]");
 });
 
-test("toMarkdown replaces tables with a pointer and falls back for unknown nodes", () => {
-  const table = { type: "table", content: [{ type: "tableRow", content: [{ type: "tableHeader", content: [para(text("h"))] }, { type: "tableCell", content: [para(text("c"))] }] }] };
-  assert.equal(toMarkdown(adf(table)), "[table: see Jira]");
+const cell = (/** @type {...any} */ ...content) => ({ type: "tableCell", content });
+const th = (/** @type {...any} */ ...content) => ({ type: "tableHeader", content });
+const row = (/** @type {...any} */ ...content) => ({ type: "tableRow", content });
+const table = (/** @type {...any} */ ...content) => ({ type: "table", content });
+/** A one-column table cell holding a paragraph of `t`. */
+const td = (/** @type {string} */ t, /** @type {any} */ attrs = undefined) => ({ ...cell(para(text(t))), ...(attrs ? { attrs } : {}) });
+
+test("toMarkdown writes a table as GFM, the first row as its header (h5tq)", () => {
+  assert.equal(toMarkdown(adf(table(row(th(para(text("h1"))), th(para(text("h2")))), row(td("a"), td("b"))))), "| h1 | h2 |\n| --- | --- |\n| a | b |");
+  assert.equal(toMarkdown(adf(table(row(td("a")), row(td("b"))))), "| a |\n| --- |\n| b |", "no header cells");
+});
+
+/** The body cell of a one-column table whose only data cell holds `content`. */
+const inCell = (/** @type {...any} */ ...content) => toMarkdown(adf(table(row(th(para(text("h")))), row(cell(...content))))).split("\n").slice(2).join("\n").replace(/^\| (.*) \|$/, "$1");
+
+test("a cell joins its text blocks and line breaks with a slash, without block syntax (h5tq)", () => {
+  assert.equal(inCell(para(text("a")), para(text("b"), { type: "hardBreak" }, text("c"))), "a / b / c");
+  const item = (/** @type {string} */ t) => ({ type: "listItem", content: [para(text(t))] });
+  assert.equal(inCell({ type: "bulletList", content: [item("one"), item("two")] }), "one / two");
+  assert.equal(inCell({ type: "codeBlock", attrs: { language: "js" }, content: [text("x = 1\ny = 2")] }), "x = 1 / y = 2");
+  assert.equal(inCell({ type: "heading", attrs: { level: 2 }, content: [text("T")] }, para()), "T");
+  assert.equal(inCell(para()), "", "an empty cell");
+});
+
+test("a cell keeps the pointer of a node without text (h5tq)", () => {
+  assert.equal(inCell(para(text("a")), { type: "mediaSingle", content: [{ type: "media", attrs: { id: "1" } }] }), "a / [attachment: see Jira]");
+  assert.equal(inCell({ type: "mediaGroup", content: [{ type: "media" }, { type: "media" }] }), "[attachment: see Jira] / [attachment: see Jira]");
+  assert.equal(inCell({ type: "extension" }), "[see Jira]");
+  assert.equal(inCell(para({ type: "mysteryNode" })), "[see Jira]");
+  assert.equal(inCell({ type: "blockCard", attrs: { url: "https://x.dev/f" } }, para(text("t"))), "[https://x.dev/f](https://x.dev/f) / t");
+});
+
+test("an empty code block, heading or rule in a cell gives no text and no slash, an unknown empty node keeps its pointer (ldfn)", () => {
+  for (const node of [{ type: "codeBlock" }, { type: "codeBlock", attrs: { language: "js" }, content: [] }, { type: "heading", attrs: { level: 2 } }, { type: "rule" }]) {
+    assert.equal(inCell(node), "", node.type);
+    assert.equal(inCell(para(text("a")), node, para(text("b"))), "a / b", node.type);
+  }
+  assert.equal(inCell({ type: "mysteryNode", content: [] }), "[see Jira]");
+});
+
+test("a cell of dashes or a list marker is escaped like any block text (h5tq)", () => {
+  assert.equal(inCell(para(text("---"))), "\\---");
+  assert.equal(inCell(para(text("1. x"))), "1\\. x");
+});
+
+test("a pipe never splits a cell: in text, inline code and a link target (h5tq)", () => {
+  const code = (/** @type {string} */ t) => para(text(t, [{ type: "code" }]));
+  assert.equal(inCell(para(text("a|b"))), "a\\|b");
+  assert.equal(inCell(code("a|b")), "`a\\|b`");
+  // the importer reads 2k+1 backslashes before a pipe in code as k backslashes and the pipe
+  assert.equal(inCell(code("x\\|y")), "`x\\\\\\|y`");
+  assert.equal(inCell(para(text("l", [{ type: "link", attrs: { href: "https://x.dev/a|b" } }]))), "[l](https://x.dev/a%7Cb)");
+  assert.equal(toMarkdown(adf(code("a|b"))), "`a|b`", "outside a table inline code stays as written");
+});
+
+test("colspan and rowspan keep every row at the same column count (h5tq)", () => {
+  const body = (/** @type {any[]} */ ...rows) => toMarkdown(adf(table(...rows))).split("\n").filter((_, i) => i !== 1);
+  assert.deepEqual(body(row(td("a", { colspan: 2 }), td("b")), row(td("c"), td("d"), td("e"))), ["| a |  | b |", "| c | d | e |"]);
+  assert.deepEqual(body(row(td("a", { rowspan: 3 }), td("b"), td("c", { rowspan: 2 })), row(td("d")), row(td("e"), td("f"))), ["| a | b | c |", "|  | d |  |", "|  | e | f |"]);
+  assert.deepEqual(body(row(td("a"), td("b", { colspan: 2, rowspan: 2 })), row(td("c"))), ["| a | b |  |", "| c |  |  |"]);
+  assert.deepEqual(body(row(td("a")), row(td("b"), td("c"))), ["| a |  |", "| b | c |"], "a short row is padded");
+});
+
+test("a table over 200 rows keeps 200 and a blank line before the note (h5tq)", () => {
+  const rows = (/** @type {number} */ n) => table(...Array.from({ length: n }, (_, i) => row(td(`r${i}`))));
+  assert.ok(toMarkdown(adf(rows(200))).endsWith("| r199 |"), "200 rows fit, with no note");
+  const out = toMarkdown(adf(rows(201)));
+  assert.ok(out.endsWith("| r199 |\n\n… [truncated, see Jira]"), out.slice(-60));
+  assert.equal(out.split("\n").filter((l) => l.startsWith("|")).length, 201, "200 rows and the delimiter");
+});
+
+test("the size cap cuts a table back to its last full row, a blank line before the note (h5tq)", () => {
+  const row100 = row(td("x".repeat(96))); // "| " + 96 + " |" is 100 characters
+  const big = table(...Array(150).fill(row100));
+  // Every offset of the cut inside a row, the row ends included.
+  for (let pad = 1; pad <= 102; pad++) {
+    const out = toMarkdown(adf(para(text("p".repeat(pad))), big));
+    assert.ok(out.length <= 10_000, `pad ${pad}: ${out.length}`);
+    assert.ok(out.endsWith("x |\n\n… [truncated, see Jira]"), `pad ${pad}: ${out.slice(-40)}`);
+    assert.ok(out.split("\n").slice(2, -2).every((l) => l.length === 100 || /^\| -/.test(l)), `pad ${pad}: a partial row`);
+  }
+});
+
+test("the size cap drops a table when not one data row fits (h5tq)", () => {
+  const t = table(row(th(para(text("head")))), row(td("y".repeat(200))));
+  const note = "… [truncated, see Jira]";
+  // The cut lands in the data row, in the delimiter, in the header, and right after the first pipe.
+  for (const room of [100, 30, 10, 1]) {
+    const lead = "p".repeat(10_000 - note.length - 1 - room - 2);
+    const out = toMarkdown(adf(para(text(lead)), t));
+    assert.ok(out === `${lead}\n${note}`, `room ${room}: ${out.slice(-60)}`);
+  }
+  assert.equal(toMarkdown(adf(table(row(td("y".repeat(20_000)))))), note, "a table with nothing before it");
+});
+
+test("the row rule leaves pipe lines in an open code fence alone (h5tq)", () => {
+  const out = toMarkdown(adf({ type: "codeBlock", attrs: {}, content: [text("| a |\n".repeat(3_000))] }));
+  assert.ok(out.length > 9_900, `${out.length}`);
+  assert.ok(out.endsWith("\n```\n… [truncated, see Jira]"), out.slice(-40));
+});
+
+test("a table before a cut code block keeps its blank line before the note (h5tq)", () => {
+  const t = table(row(td("h")), row(td("d")));
+  const out = toMarkdown(adf(t, { type: "codeBlock", attrs: {}, content: [text("`".repeat(12_000))] }));
+  assert.equal(out, "| h |\n| --- |\n| d |\n\n… [truncated, see Jira]");
+});
+
+test("formatComments never leaves a partial table row (h5tq)", () => {
+  const body = adf(table(...Array(150).fill(row(td("x".repeat(96))))));
+  const out = formatComments([{ author: { displayName: "Ada" }, created: "2026-12-01T10:00:00.000Z", body }], "UTC");
+  assert.ok(out.length <= 10_000, `${out.length}`);
+  assert.ok(out.endsWith("x |\n\n… [truncated, see Jira]"), out.slice(-60));
+});
+
+test("fieldText keeps the pointer for a table in an ADF field (h5tq)", () => {
+  const t = table(row(td("h")), row(td("d")));
+  assert.equal(fieldText(adf(t)), "[table: see Jira]");
+  assert.equal(fieldText(adf({ type: "expand", content: [para(text("e")), t] })), "e [table: see Jira]");
+});
+
+test("toMarkdown falls back for unknown nodes", () => {
   // any other node: its text children, or [see Jira] when it has none
-  assert.equal(toMarkdown(adf({ type: "taskList", content: [{ type: "taskItem", attrs: { state: "DONE" }, content: [para(text("done thing"))] }] })), "done thing");
+  assert.equal(toMarkdown(adf({ type: "taskList", content: [{ type: "taskItem", attrs: { state: "DONE" }, content: [para(text("done thing"))] }] })), "☑ done thing");
   assert.equal(toMarkdown(adf(para(text("a "), { type: "mysteryNode" }, text(" b")))), "a [see Jira] b");
+});
+
+const expand = (/** @type {string} */ title, /** @type {any[]} */ ...content) => ({ type: "expand", attrs: { title }, content });
+const task = (/** @type {string} */ state, /** @type {any[]} */ ...content) => ({ type: "taskItem", attrs: { state }, content });
+const taskList = (/** @type {any[]} */ ...content) => ({ type: "taskList", content });
+const emoji = (/** @type {any} */ attrs) => ({ type: "emoji", attrs });
+
+test("an expand shows its title in bold before its body (nv28)", () => {
+  const out = toMarkdown(adf(expand("Steps to reproduce", taskList(task("DONE", text("open it")), task("TODO", text("save"))))));
+  assert.equal(out, "**Steps to reproduce**\n\n☑ open it\n\n☐ save");
+  assert.equal(toMarkdown(adf({ ...expand("T", para(text("b"))), type: "nestedExpand" })), "**T**\n\nb");
+  assert.equal(toMarkdown(adf(expand("Only *title*\n# x", { type: "media" }))), "**Only \\*title\\* \\# x**\n\n[attachment: see Jira]", "escaped, on one line");
+  assert.equal(toMarkdown(adf(expand("", para(text("b"))))), "b", "no title, no paragraph");
+});
+
+test("a task shows its state as a sign, never as a Markdown task (nv28)", () => {
+  assert.equal(toMarkdown(adf(taskList(task("DONE", text("a")), task("TODO", emoji({ shortName: ":b:" })), task("TODO")))), "☑ a\n\n☐ :b:\n\n☐ ");
+});
+
+test("an emoji without its text shows its shortName, escaped (nv28)", () => {
+  assert.equal(toMarkdown(adf(para(emoji({ shortName: ":a_b:" })))), ":a\\_b:");
+});
+
+test("a table cell shows an expand title and a task state (nv28)", () => {
+  assert.equal(inCell(expand("T", para(text("b"))), taskList(task("DONE", text("d")), task("TODO", text("o")))), "**T** / b / ☑ d / ☐ o");
+});
+
+test("a body in the new form gets a part hash with the converter version, a plain body keeps its hash (nv28)", () => {
+  const hash = (/** @type {any} */ node) => owned("complete", { key: "A-1", fields: { description: adf(node) } }).parts.description;
+  // Each literal is the hash of the body alone, without the converter version.
+  assert.notEqual(hash(expand("", para(text("a")))), "3658bc8a");
+  assert.notEqual(hash({ type: "nestedExpand", content: [para(text("a"))] }), "1c8d1733");
+  assert.notEqual(hash(taskList(task("DONE", text("a")))), "ae27a960");
+  assert.notEqual(hash(para(emoji({ shortName: ":a:" }))), "666da9f8");
+  assert.equal(hash(para(emoji({ text: "x" }))), "fe220189");
+  assert.equal(hash(para(text("a"))), "c8c83519");
 });
 
 test("toMarkdown returns an empty string for null or invalid ADF", () => {
@@ -618,7 +782,7 @@ test("formatComments escapes the author and folds its line breaks into spaces (S
 
 test("task and decision lists with bare-text items never render empty (P6)", () => {
   const tasks = adf({ type: "taskList", content: [{ type: "taskItem", attrs: { state: "DONE" }, content: [text("buy milk")] }] });
-  assert.ok(toMarkdown(tasks).includes("buy milk"), JSON.stringify(toMarkdown(tasks)));
+  assert.equal(toMarkdown(tasks), "☑ buy milk");
   const decisions = adf({ type: "decisionList", content: [{ type: "decisionItem", attrs: { id: "d1" }, content: [text("go with A")] }] });
   assert.ok(toMarkdown(decisions).includes("go with A"), JSON.stringify(toMarkdown(decisions)));
   // an unknown node whose children include a bare text node, and the bare text node itself
@@ -797,6 +961,18 @@ test("an old row without part hashes redoes both parts, and a created entry does
   assert.equal(plan([FULL], sameHash, "complete")[0].action, "update", "an old row with no level is stale, so its stamp is rewritten even when the hash matches (kvl7.22)");
 });
 
+test("plan redoes a stored row of the old converter version: the parts that hold a table, and no other (h5tq)", () => {
+  const p = para(text("a"));
+  const issue = (/** @type {any} */ node) => ({ key: "A-1", fields: { summary: "S", description: adf(node), comment: { comments: [{ id: "1", body: adf(node) }] } } });
+  // Both stamps were written by the converter that showed a pointer for a table.
+  const old = (/** @type {string} */ stamp) => [{ key: "A-1", ...readStamp(stamp) }];
+  const [withTable] = plan([issue(table(row(cell(p))))], old("1e4ee97b e159801a b679ed00 complete b9bd4ed4"), "complete");
+  assert.deepEqual([withTable.action, withTable.redo], ["update", { description: true, comments: true }]);
+  const [without] = plan([issue(p)], old("3d5e375b c8c83519 bb6aee1f complete b9bd4ed4"), "complete");
+  assert.deepEqual([without.action, without.redo], ["update", { description: false, comments: false }]);
+  assert.equal(plan([issue(p)], old(without.owned.stamp), "complete")[0].action, "skip", "asked once");
+});
+
 test("resultSegments is the one linkobj of a result line, and nothing else (kvl7.7)", () => {
   assert.deepEqual(resultSegments({ title: "A-1 Login", url: "https://x.test/browse/A-1" }), [{ type: "linkobj", text: { link: "https://x.test/browse/A-1", title: "A-1 Login" } }]);
 });
@@ -840,6 +1016,47 @@ test("fieldText flattens a Jira value to one line (kvl7.22)", () => {
   const doc = { type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text: "one" }] }, { type: "paragraph", content: [{ type: "text", text: "two" }] }] };
   assert.equal(fieldText(doc), "one two", "an ADF document keeps no line break");
   assert.equal(fieldText("a\nb"), "a b");
+});
+
+test("fieldText shows the key of a parent issue (lo0y)", () => {
+  assert.equal(fieldText({ id: "10001", key: "ABC-1", fields: { summary: "Parent" } }), "ABC-1");
+});
+
+test("fieldText shows the file name of an attachment (lo0y)", () => {
+  assert.equal(fieldText([{ filename: "a.png" }]), "a.png");
+});
+
+test("fieldText joins a cascading select and its child with ' > ' (lo0y)", () => {
+  assert.equal(fieldText({ value: "HW", child: { value: "Disk" } }), "HW > Disk");
+  assert.equal(fieldText({ value: "a*b", child: { value: "c_d" } }), "a\\*b > c\\_d", "the child text is escaped too");
+});
+
+test("fieldText shows an issue link by its type and the key of the linked issue (lo0y)", () => {
+  assert.equal(fieldText([{ type: { outward: "blocks", inward: "is blocked by" }, outwardIssue: { key: "ABC-2" } }]), "blocks ABC-2");
+  assert.equal(fieldText([{ type: { outward: "blocks", inward: "is blocked by" }, inwardIssue: { key: "ABC-3" } }]), "is blocked by ABC-3");
+});
+
+test("fieldText shows the vote count and the watch count of an issue (3p4x)", () => {
+  assert.equal(fieldText({ self: "https://example.atlassian.net/rest/api/3/issue/1/votes", votes: 0, hasVoted: false }), "0");
+  assert.equal(fieldText({ self: "https://example.atlassian.net/rest/api/3/issue/1/votes", votes: 4, hasVoted: true }), "4");
+  assert.equal(fieldText({ watchCount: 3, isWatching: true }), "3");
+});
+
+test("fieldText shows the percent of a progress with a % sign, or its total without one (3p4x)", () => {
+  assert.equal(fieldText({ progress: 3600, total: 7200, percent: 50 }), "50%");
+  assert.equal(fieldText({ progress: 0, total: 0 }), "0");
+  assert.equal(fieldText({ progress: 0, total: 0, percent: 0 }), "0%");
+});
+
+test("fieldText joins the time-tracking parts that exist, spent then left then estimated (3p4x)", () => {
+  assert.equal(fieldText({ originalEstimate: "5h", remainingEstimate: "3h", timeSpent: "2h", originalEstimateSeconds: 18000, remainingEstimateSeconds: 10800, timeSpentSeconds: 7200 }), "2h spent, 3h left, 5h estimated");
+  assert.equal(fieldText({ originalEstimate: "5h" }), "5h estimated");
+  assert.equal(fieldText({ timeSpent: "a*b" }), "a\\*b spent", "the time text is escaped too");
+  assert.equal(fieldText({}), "");
+});
+
+test("fieldText shows the total of a worklog (3p4x)", () => {
+  assert.equal(fieldText({ startAt: 0, maxResults: 20, total: 4, worklogs: [] }), "4");
 });
 
 test("fieldsMd writes one Name: value line per field with no place of its own, in list order (kvl7.22)", () => {
@@ -889,8 +1106,87 @@ test("stale: a higher stored level is not stale, a lower one is, a changed own-l
   assert.equal(stale(row("minimal"), "minimal", onlyComplete), false, "a change above the row's level does not touch it");
 });
 
-test("makeTarget fills id, jql, level and note defaults and keeps valid values (kvl7.35)", () => {
-  assert.deepEqual(makeTarget({}, 2), { id: "target-2", jql: "", level: "default", note: "" });
-  assert.deepEqual(makeTarget({ id: "a", jql: "x", level: "complete", note: "n1" }, 0), { id: "a", jql: "x", level: "complete", note: "n1" });
+test("makeTarget fills id, jql, level, note and form defaults and keeps valid values (kvl7.35)", () => {
+  assert.deepEqual(makeTarget({}, 2), { id: "target-2", jql: "", level: "default", note: "", form: "list" });
+  assert.deepEqual(makeTarget({ id: "a", jql: "x", level: "complete", note: "n1", form: "table" }, 0), { id: "a", jql: "x", level: "complete", note: "n1", form: "table" });
+  assert.equal(makeTarget({ form: "x" }, 0).form, "list");
   assert.equal(makeTarget({ level: "bogus" }, 0).level, "default");
+});
+
+// ---------------------------------------------------------------- the result table (kvl7.25)
+
+test("tableColumns are the fields of the level without the description and the comments (kvl7.25)", () => {
+  assert.deepEqual(tableColumns(undefined, "minimal").map((f) => f.id), ["summary", "status"]);
+  assert.deepEqual(tableColumns(undefined, "complete").map((f) => f.id), ["summary", "status", "priority", "assignee"]);
+});
+
+test("resultTable writes a key link and one cell per column; no value breaks its row (kvl7.25)", () => {
+  const columns = ["summary", "labels", "rich", "none"].map((id) => ({ id, name: id === "labels" ? "La|bels" : id }));
+  const rich = adf(para(text("a|b", [{ type: "code" }])), { type: "bulletList", content: [{ type: "listItem", content: [para(text("one"))] }] }, table(row(td("t1"), td("t2"))));
+  const md = resultTable(columns, [{ key: "A_B-1", fields: { summary: "- x | [y](z)\nnext", labels: ["l1", "l2"], rich, none: null } }], "https://exampleco.atlassian.net/");
+  assert.deepEqual(md.split("\n"), [
+    "| Key | summary | La\\|bels | rich | none |",
+    "| --- | --- | --- | --- | --- |",
+    "| [A\\_B-1](https://exampleco.atlassian.net/browse/A_B-1) | \\- x \\| \\[y\\](z) next | l1, l2 | `a\\|b` / one / t1 / t2 |  |",
+  ]);
+});
+
+test("tableSignature moves with the columns, the order, an update time and the site, and with nothing else (kvl7.25)", () => {
+  const columns = [{ id: "summary", name: "Summary" }];
+  /** @type {Array<[string, unknown]>} */ const pairs = [["A-1", "u1"], ["A-2", "u2"]];
+  const base = tableSignature(columns, pairs, "exampleco.atlassian.net");
+  assert.equal(tableSignature([...columns], [...pairs], "https://exampleco.atlassian.net/"), base);
+  for (const other of [
+    tableSignature([{ id: "summary", name: "Title" }], pairs, "exampleco.atlassian.net"),
+    tableSignature([{ id: "status", name: "Summary" }], pairs, "exampleco.atlassian.net"),
+    tableSignature(columns, [...pairs].reverse(), "exampleco.atlassian.net"),
+    tableSignature(columns, [["A-1", "u1"], ["A-2", "u3"]], "exampleco.atlassian.net"),
+    tableSignature(columns, pairs, "other.atlassian.net"),
+  ]) assert.notEqual(other, base);
+});
+
+test("plan redoes a part that left the level, and none that neither the row nor the level holds (06ya)", () => {
+  const redo = (/** @type {string} */ level, /** @type {any[]} */ rows) => plan([FULL], rows, level)[0].redo;
+  assert.deepEqual(redo("extended", [stampRow(FULL)]), { description: false, comments: true });
+  assert.deepEqual(redo("minimal", []), { description: false, comments: false });
+});
+
+test("the key scan of a long run without spaces takes linear time (1yvc)", () => {
+  const t0 = performance.now();
+  assert.deepEqual(keysOf({ type: "text", text: "a".repeat(100_000) }, "example.atlassian.net"), []);
+  assert.ok(performance.now() - t0 < 200, "the scan must not start at every letter");
+});
+
+
+// ---------------------------------------------------------------- copied links (thymer-jira-ahz0)
+
+test("linkify repairs a copied link that Thymer pasted as broken Markdown (ahz0)", () => {
+  const site = "example.atlassian.net";
+  const url = (/** @type {string} */ k) => `https://${site}/browse/${k}`;
+  const text = (/** @type {string} */ t) => ({ type: "text", text: t });
+  const link = (/** @type {string} */ t) => ({ type: "link", text: t });
+  const obj = (/** @type {string} */ k) => ({ type: "linkobj", text: { link: url(k), title: k } });
+  const issues = new Map([["DEMO-3", { key: "DEMO-3" }], ["DEMO-4", { key: "DEMO-4" }]]);
+  const run = (/** @type {any[]} */ segs) => linkify(segs, site, "%key%", issues).segments;
+
+  // the probed shape
+  assert.deepEqual(run([text("[DEMO-3 title3]("), link(`${url("DEMO-3")})`), text(" tail3")]), [obj("DEMO-3"), text(" tail3")]);
+  // brackets inside the title, from the text or from the template; the link ends the line
+  assert.deepEqual(run([text("see [DEMO-3 [UI] title]("), link(`${url("DEMO-3")})`)]), [text("see "), obj("DEMO-3")]);
+  assert.deepEqual(run([text("[[DEMO-3] title]("), link(`${url("DEMO-3")})`)]), [obj("DEMO-3")]);
+  // two on one line: the rest of the first opens the second, and a comma joins the tail
+  assert.deepEqual(
+    run([text("[DEMO-3 t]("), link(`${url("DEMO-3")})[DEMO-4`), text(" t2]("), link(`${url("DEMO-4")}),`), text(" end")]),
+    [obj("DEMO-3"), obj("DEMO-4"), text(", end")],
+  );
+  assert.deepEqual(run([text("[DEMO-3 t]("), link(`${url("DEMO-3")}),`)]), [obj("DEMO-3"), text(",")]);
+});
+
+test("linkify leaves a copied link without its own key in the title or without an answer (ahz0)", () => {
+  const site = "example.atlassian.net";
+  const link = { type: "link", text: `https://${site}/browse/DEMO-3)` };
+  const untitled = [{ type: "text", text: "[the login bug](" }, link];
+  assert.deepEqual(linkify(untitled, site, "%key%", new Map([["DEMO-3", {}]])).segments, untitled);
+  const unresolved = [{ type: "text", text: "[DEMO-3 title](" }, link];
+  assert.deepEqual(linkify(unresolved, site, "%key%", new Map()).segments, unresolved);
 });

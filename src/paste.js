@@ -5,10 +5,10 @@
 // schedule all arrive as parameters. Nothing here owns a timer or an event — plugin.js decides
 // when a paste runs and re-runs it through `schedule`.
 
-import { fieldsFor, keysOf, linkify, normalizeSite } from "./issue.js";
+import { copiedLinks, fieldsFor, keysOf, linkify, normalizeSite } from "./issue.js";
 import { cooldownMs, isCancelled } from "./jira.js";
-import { identityChanged } from "./device.js";
-import { cacheIssue, coolDown, gatesOpen, pasteFailureAction } from "./refresh.js";
+import { identityChanged, sessionAuth } from "./device.js";
+import { cacheIssue, closedGate, coolDown, pasteFailureAction } from "./refresh.js";
 
 /** @typedef {import("../plugin.js").Config} Config */
 /** @typedef {import("../plugin.js").Session} Session */
@@ -19,7 +19,7 @@ import { cacheIssue, coolDown, gatesOpen, pasteFailureAction } from "./refresh.j
 /**
  * The one formula for "the stored token belongs to a different site than this device's config": no token, no auth or an empty config site can never disagree, and the
  * config site normalizes before the comparison. plugin.js computes it live at every gate —
- * initialStatus, the round's blockedBy() gate and Paste's gatesOpen — so a fixing Test connection or
+ * initialStatus, the round's blockedBy() gate and Paste's closedGate — so a fixing Test connection or
  * Clear token opens or closes the gate without a reload (thymer-jira-60w). Exported so
  * test/paste.test.js pins it.
  * @param {Auth | null} auth the stored device auth
@@ -74,16 +74,16 @@ export async function runPaste(deps, lineGuid, restarts = 0) {
   if (!segs) return;
   if (store.lines.isSelfWrite(lineGuid, segs)) return; // our own conversion write echoing back
   if (deps.claimsLine?.(segs)) return; // a "!name args" line waits for its Enter: a key inside it is no paste (kvl7.18)
-  const auth = deps.auth();
-  if (!gatesOpen({ now: Date.now(), hasToken: Boolean(auth?.token), siteMismatch: deps.siteMismatch(), authHalt: deps.session.authHalt, localCooldownUntil: deps.session.localCooldownUntil })) return;
-  if (!auth) return; // gatesOpen already rejected the no-token case; this narrows the type
+  const auth = sessionAuth(deps.session, deps.auth()); // first: it can lift the halt and empty notFound
+  if (closedGate({ now: Date.now(), hasToken: Boolean(auth?.token), siteMismatch: deps.siteMismatch(), authHalt: deps.session.authHalt, localCooldownUntil: deps.session.localCooldownUntil }) !== null) return;
+  if (!auth) return; // closedGate already rejected the no-token case; this narrows the type
 
   const site = normalizeSite(deps.cfg().site);
   if (!site) return; // an empty config site would make linkify emit https:///browse/ links (thymer-jira-4jr)
 
   // key to "only bare text": only bare-text matches may be negative-cached (G1 step 3); a URL of the key anywhere on the line wins (22s.16).
   /** @type {Map<string, boolean>} */ const wanted = new Map();
-  for (const seg of segs) {
+  for (const seg of copiedLinks(segs, site)) {
     if (seg.type === "linkobj") continue; // already links: the index owns them, Paste never rewrites them
     for (const k of keysOf(seg, site)) wanted.set(k.key, (wanted.get(k.key) ?? true) && seg.type === "text");
   }
@@ -97,7 +97,7 @@ export async function runPaste(deps, lineGuid, restarts = 0) {
   const { issues, halt } = await fetchIssues(deps, auth, wanted);
   if (halt) return;
 
-  // The restart shares pasteTimers so onUnload drains it too — no timer outlives the instance (thymer-jira-2on). A later keystroke resets it through schedulePaste like any other entry.
+  // The restart shares pasteTimers so onUnload drains it too — no timer outlives the instance (thymer-jira-2on). A later keystroke resets it through armPaste like any other entry.
   const restart = () => { if (restarts < PASTE_RESTARTS_MAX) deps.schedule(lineGuid, restarts + 1); };
   // Re-read once: if the line changed while the requests ran, start over.
   const fresh = await store.lines.readSegments(lineGuid);
@@ -112,7 +112,7 @@ export async function runPaste(deps, lineGuid, restarts = 0) {
   if (!(await store.lines.replaceSegments(lineGuid, out, fresh))) return restart(); // one write for the whole line; a line edited since `fresh` is not written and restarts, since an edit from another device raises no local event (by7.31)
   let unindexed = 0;
   for (const [key, title] of converted) if (!(await store.lines.add(lineGuid, key, title))) unindexed++;
-  if (unindexed) deps.setStatus(`Jira: ${unindexed} link(s) written but not indexed; re-index the note`);
+  if (unindexed) deps.setStatus(`Jira: ${unindexed} link(s) were written but will not update — delete them and paste again.`);
 }
 
 /**

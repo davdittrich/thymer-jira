@@ -5,6 +5,8 @@
         "maxNodeModuleJsDepth": 1,
         "strict": true,
         "noEmit": true,
+        "noUnusedLocals": true,
+        "noUnusedParameters": true,
         "skipLibCheck": true,
         "target": "ES2022",
         "module": "node16",

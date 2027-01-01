@@ -10,7 +10,7 @@
 //  - line meta is read through `props` of a freshly fetched line only;
 //  - `createRecord` is synchronous and returns the new record's guid.
 
-import { LEVELS, browseUrl, isIssueKey, keysOf, normalizeSite, readStamp, resultSegments } from "./issue.js";
+import { LEVELS, isIssueKey, keysOf, normalizeSite, readStamp, resultSegments } from "./issue.js";
 
 /** Custom marker of this plugin's hidden data collection. */
 const DATA_MARKER = "jira_data";
@@ -21,12 +21,16 @@ const LINK_META = "jira.link"; // meta of an index line: JSON {line, page, key, 
 const STATE_META = "jira.state"; // marks the one reserved state line
 const MARKER_META = "jira.marker"; // opens one body part of a ticket record: its value is "fields", "description" or "comments"; in a result note it opens the plugin region and its value is "results"
 const RESULT_META = "jira.rkey"; // marks one result line of a query note: its value is the ticket key
+const TABLE_META = "jira.table"; // on a table line under a results marker: the table is the plugin's, and the value is its signature
+const TABLE_KEYS_META = "jira.tablekeys"; // beside it: the ticket keys of the table, space-joined
 const ROUND_META = "jira.round";
 const RECONCILED_META = "jira.reconciled";
 /** @param {string} id */ const wmKey = (id) => `jira.wm.${id}`;
 /** @param {string} id */ const fpKey = (id) => `jira.fp.${id}`;
+/** @param {string} id */ const behindKey = (id) => `jira.behind.${id}`;
 
 const SELF_WRITE_TTL_MS = 10_000; // long enough to cover a setSegments round trip and its echo
+const OWN_ECHO_MS = 5_000; // the created events of a write arrive after it resolved (24 ms for a 200-row table, probe row h5tq)
 const EDIT_WINDOW_MS = 1500; // a local edit this fresh means the user owns the line right now
 
 /** One `(line, key)` entry of the link index, mirrored by one line in the "links" record. An off entry was detached by a user title edit: it stays in the map — and survives pruning — but never surfaces (mot). */
@@ -69,6 +73,8 @@ export function expiring(ttl, now = Date.now) {
     },
     /** @param {string} k */
     has(k) { return this.get(k) !== undefined; },
+    /** @param {string} k */
+    delete(k) { m.delete(k); },
     clear() { m.clear(); },
     get size() { return m.size; },
   };
@@ -92,6 +98,25 @@ export function rewriteAction(o) {
   if (o.present && o.shownTitle === o.newTitle && o.shownTitle !== o.oldTitle) return "indexed";
   if (!o.present || o.shownTitle !== o.oldTitle) return "detached";
   return o.shownTitle === o.newTitle ? "skipped" : "written";
+}
+
+/**
+ * The indexes of one longest increasing run, not necessarily adjacent, of `positions`: the lines a
+ * reorder leaves where they are, so it moves as few lines as possible.
+ * @param {number[]} positions all different @returns {Set<number>}
+ */
+function inPlace(positions) {
+  /** tails[n] is the index that ends the lowest run of length n+1 so far. @type {number[]} */ const tails = [];
+  /** The index before each one in its run. @type {(number | undefined)[]} */ const back = [];
+  for (const [i, p] of positions.entries()) {
+    let lo = 0, hi = tails.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (positions[tails[mid]] < p) lo = mid + 1; else hi = mid; }
+    back[i] = tails[lo - 1];
+    tails[lo] = i;
+  }
+  /** @type {Set<number>} */ const run = new Set();
+  for (let i = tails.at(-1); i !== undefined; i = back[i]) run.add(i);
+  return run;
 }
 
 /**
@@ -129,7 +154,8 @@ function pluginRegion(all, recordGuid) {
   const inRegion = (i) => roots.has(i.guid) || ancestorsOf(i, byGuid).some((a) => roots.has(a.guid));
   /** The direct transclusion children of a line of this snapshot: the one place that spells "embed child of a line". @param {string} lineGuid */
   const embedsOf = (lineGuid) => own.filter((i) => (i.parent_guid ?? "") === lineGuid && i.type === "transclusion");
-  return { own, byGuid, topLevel, cut, marker: cut < 0 ? null : topLevel[cut], roots, inRegion, embedsOf };
+  /** Each line's parent at the time of the read: a held line can change while a writer awaits. @type {Map<string, string>} */ const parentOf = new Map(own.map((i) => [i.guid, i.parent_guid ?? ""]));
+  return { own, byGuid, parentOf, topLevel, cut, marker: cut < 0 ? null : topLevel[cut], roots, inRegion, embedsOf };
 }
 
 /**
@@ -219,9 +245,7 @@ export async function openStore(data, events, deps) {
    */
   async function hiddenCollection(marker, name, make = true) {
     /** @returns {Promise<PluginCollectionAPI[]>} */
-    const scan = () => data.getAllCollections().then((all) => all.filter((c) => c.getConfiguration()?.custom?.[marker] === true));
-    /** @returns {Promise<PluginCollectionAPI[]>} */
-    const scanSorted = async () => (await scan()).sort((a, b) => cmpStr(a.getGuid(), b.getGuid()));
+    const scanSorted = async () => (await data.getAllCollections()).filter((c) => c.getConfiguration()?.custom?.[marker] === true).sort((a, b) => cmpStr(a.getGuid(), b.getGuid()));
     let found = await scanSorted();
     if (!found.length && make) {
       await sleep(1_500); // let an in-flight save become visible
@@ -270,10 +294,7 @@ export async function openStore(data, events, deps) {
     // plugin guid can never be a user line, and clearing it would open plugin lines to Paste meanwhile.
     stateRec = null;
     linksRec = null;
-    for (const recName of ["state", "links"]) {
-      const rec = await recordNamed(dataCol, recName);
-      if (rec) ownRecords.add(rec.guid);
-    }
+    for (const rec of [await getStateRec(), await getLinksRec()]) if (rec) ownRecords.add(rec.guid);
     // Found-only at load: the first upsert makes the tickets collection (jira.md File 12, thymer-jira-1xb).
     ticketsReady = null;
     ticketsCol = await hiddenCollection(TICKETS_MARKER, "Jira tickets", false);
@@ -305,11 +326,12 @@ export async function openStore(data, events, deps) {
     ticketsGuid = ticketsCol?.getGuid() ?? "";
     const col = ticketsCol;
     const all = col ? await col.getAllRecords() : [];
+    const idName = ticketProp("jira_id", "Jira id"); // read once after the await: the loop below is synchronous
     ids.clear(); // a trashed record leaves the map on the next scan
     for (const r of all) {
       ownRecords.add(r.guid);
       if (trashedGuids.has(r.guid)) continue;
-      const id = r.prop(ticketProp("jira_id", "Jira id"))?.text();
+      const id = r.prop(idName)?.text();
       const prev = id ? ids.get(id) : undefined;
       if (id && (!prev || cmpStr(r.guid, prev) < 0)) ids.set(id, r.guid);
     }
@@ -374,18 +396,17 @@ export async function openStore(data, events, deps) {
     getRound: async () => numOrNull((await readState())[ROUND_META]),
     /** @param {number} ms */
     setRound: (/** @type {number} */ ms) => setStateMeta(ROUND_META, ms),
-    /** The watermark and fingerprint of one query id (`"links"` for the link batch).
+    /** The watermark and fingerprint of one query id (`"links"` for the link batch), and `behind` when its lines are not written yet: the time to start the next batch from (ms, 0 means from the start).
      * @param {string} id */
     getWatermark: async (id) => {
       const s = await readState();
       const wm = numOrNull(s[wmKey(id)]);
       const fp = typeof s[fpKey(id)] === "string" ? /** @type {string} */ (s[fpKey(id)]) : null;
-      return wm == null && fp == null ? null : { wm, fp };
+      const behind = numOrNull(s[behindKey(id)]);
+      return wm == null && fp == null ? null : { wm, fp, ...(behind == null ? {} : { behind }) };
     },
-    /** @param {string} id @param {number | null} wm @param {string | null} [fp] */
-    setWatermark: (id, wm, fp = null) => setStateMetas({ [wmKey(id)]: wm, [fpKey(id)]: fp }),
-    /** Clears the link watermark and its fingerprint; a re-index invalidates the batch age. */
-    clearLinksWatermark: () => setStateMetas({ [wmKey("links")]: null, [fpKey("links")]: null }),
+    /** @param {string} id @param {number | null} wm @param {string | null} [fp] @param {number | null} [behind] */
+    setWatermark: (id, wm, fp = null, behind = null) => setStateMetas({ [wmKey(id)]: wm, [fpKey(id)]: fp, [behindKey(id)]: behind }),
     getReconciled: async () => numOrNull((await readState())[RECONCILED_META]),
     /** @param {number} ms */
     setReconciled: (/** @type {number} */ ms) => setStateMeta(RECONCILED_META, ms),
@@ -399,6 +420,10 @@ export async function openStore(data, events, deps) {
   const selfWrites = expiring(SELF_WRITE_TTL_MS);
   /** line guids a user edited on this device in the last 1.5 s. */
   const recentEdits = expiring(EDIT_WINDOW_MS);
+  /** ticket key to the entry dropped last: Enter and Backspace take a link off one line and put it on another (0ya8). */
+  const dropped = expiring(EDIT_WINDOW_MS);
+  /** "line|key" of each moved link being indexed, so a second event of the same tick makes no second index line. */
+  const attaching = new Set();
 
   /** @type {Promise<PluginRecord | null> | null} */ let linksRec = null;
   const getLinksRec = () => (linksRec ??= keepFound(recordNamed(dataCol, "links"), () => (linksRec = null)));
@@ -417,7 +442,7 @@ export async function openStore(data, events, deps) {
     return { guid, line: v.line, page: typeof v.page === "string" ? v.page : "", key: v.key, title: typeof v.title === "string" ? v.title : "", off: v.off === true, ...(LEVELS.includes(v.level) ? { level: v.level } : {}), ...(typeof v.site === "string" && v.site ? { site: v.site } : {}) }; // off, level and site ride in the meta, so reload and other devices keep them (mot, kvl7.21)
   }
 
-  /** The one builder of an index line's meta, for add, markOff and dropPin: off, level and site are written only when set. @param {Omit<LinkEntry, "guid">} e */
+  /** The one builder of an index line's meta, for add and patchEntry: off, level and site are written only when set. @param {Omit<LinkEntry, "guid">} e */
   const metaOf = (e) => JSON.stringify({ line: e.line, page: e.page, key: e.key, title: e.title, ...(e.level ? { level: e.level } : {}), ...(e.site ? { site: e.site } : {}), ...(e.off ? { off: true } : {}) });
 
   /** The map a running rebuildIndex fills; null marks a drop. Every entries write lands there too, so the swap loses none (klh). @type {Map<string, LinkEntry | null> | null} */
@@ -425,7 +450,10 @@ export async function openStore(data, events, deps) {
   /** The one writer of an entry, in-place edits included (klh). @param {LinkEntry} e */
   const putEntry = (e) => { entries.set(ekey(e.line, e.key), e); building?.set(ekey(e.line, e.key), e); };
   /** The one remover of an entry (klh). @param {LinkEntry} e */
-  const dropEntry = (e) => { entries.delete(ekey(e.line, e.key)); building?.set(ekey(e.line, e.key), null); };
+  const dropEntry = (e) => { entries.delete(ekey(e.line, e.key)); building?.set(ekey(e.line, e.key), null); if (!e.off) dropped.set(e.key, e); };
+
+  /** The entry a link on an untracked line came from: the same title, so a link the user titled by hand is none. The dropped one first, or the pin of another line would be taken. @param {string} key @param {string} title @returns {LinkEntry | undefined} */
+  const sourceOf = (key, title) => [dropped.get(key), ...entries.values()].find((e) => e && !e.off && e.key === key && e.title === title);
 
   /** Loads every index line of the "links" record, then swaps it in at once: the index is never empty while the read runs (klh). */
   async function rebuildIndex() {
@@ -491,13 +519,7 @@ export async function openStore(data, events, deps) {
     return false;
   }
 
-  /** Keeps one entry but flags it off: index() and re-indexing skip it, the flag rides in its meta (mot). @param {LinkEntry} entry */
-  const markOff = (entry) => patchEntry(entry, { off: true });
-
-  /** Takes the pin off an entry whose line is gone: it stays off, its level does not (kvl7.21). @param {LinkEntry} entry */
-  const dropPin = (entry) => patchEntry(entry, { level: undefined });
-
-  /** Drops one index entry and its line. A delete the SDK did not confirm puts the entry back in memory, so the index matches the disk and the next round retries (same rule as markOff). @param {LinkEntry} entry @returns {Promise<boolean>} */
+  /** Drops one index entry and its line. A delete the SDK did not confirm puts the entry back in memory, so the index matches the disk and the next round retries (same rule as patchEntry). @param {LinkEntry} entry @returns {Promise<boolean>} */
   async function removeOne(entry) {
     dropEntry(entry);
     const l = entry.guid ? await data.getLineItem(entry.guid) : null;
@@ -598,15 +620,42 @@ export async function openStore(data, events, deps) {
   }
 
   /**
-   * True while a write by this plugin is still echoing back as an event: the entry must be fresh
+   * True while a write by this plugin is still echoing back as an event. A line in ownLines is one
+   * whatever its segments are. Else the entry must be fresh
    * AND the segments must still equal what was written — a second key typed within the TTL changes
    * the line, and that is a user edit again, never a self write (90c). Expired entries go.
    * @param {string} lineGuid @param {any[]} segments the line's current segments
    */
   function isSelfWrite(lineGuid, segments) {
+    if (ownLines.has(lineGuid)) return true;
     const sig = selfWrites.get(lineGuid);
     return sig !== undefined && JSON.stringify(segments) === sig;
   }
+
+  /** record guids results.writeTable inserted a table into in the last 5 s. */
+  const tableWrites = expiring(OWN_ECHO_MS);
+  /** "record|after" of each result or marker line about to be made, after empty for none. A single create takes milliseconds, so no renewal. */
+  const ownPlaces = expiring(OWN_ECHO_MS);
+  /** The lines isOwnWrite named: Thymer sends an updated event with segments right after each created one, and it names only the line (probe row ltg9). */
+  const ownLines = expiring(OWN_ECHO_MS);
+  /** @param {PluginRecord} rec @param {{ guid: string } | null} after */
+  const announce = (rec, after) => ownPlaces.set(`${rec.guid}|${after?.guid ?? ""}`, true);
+  /**
+   * True for the created event of a line this plugin just made. A table write (kvl7.25): a part of the
+   * table itself, or a line whose parent is a cell, which only a cell's guid with its hyphen tells without
+   * a read. An event carries no more, so a line the user types in a cell of that note within the 5 s counts
+   * too. A result or marker line: its announced place, which the first match uses up, so a line the user
+   * makes there later is the user's.
+   * @param {{ lineItemGuid?: string | null, recordGuid?: string | null, parentGuid?: string | null, afterGuid?: string | null, type?: string | null }} ev
+   */
+  const isOwnWrite = (ev) => {
+    const place = `${ev.recordGuid}|${ev.afterGuid ?? ""}`;
+    const inTable = tableWrites.has(ev.recordGuid ?? "") && (Boolean(ev.parentGuid?.includes("-")) || Boolean(ev.type?.startsWith("table")));
+    if (!inTable && !ownPlaces.has(place)) return false;
+    if (!inTable) ownPlaces.delete(place);
+    if (ev.lineItemGuid) ownLines.set(ev.lineItemGuid, true);
+    return true;
+  };
 
   /** True when this device saw a user edit on the line in the last 1.5 s; expired entries go. @param {string} lineGuid */
   const recentlyEdited = (lineGuid) => recentEdits.get(lineGuid) !== undefined;
@@ -636,7 +685,7 @@ export async function openStore(data, events, deps) {
       // kept as off, so undelete, re-index and reload never re-attach it or overwrite its title (mot).
       const e = entries.get(ekey(lineGuid, key));
       if (idxs.length === 0) { if (!(await removeWhere((x) => x.line === lineGuid && x.key === key))) return "deferred"; } // an unconfirmed delete keeps the entry; the next round retries (1mf7)
-      else if (e && !(await markOff(e))) return "deferred";
+      else if (e && !(await patchEntry(e, { off: true }))) return "deferred"; // off: index() and re-indexing skip it
       return "detached";
     }
     if (action === "indexed") return (await add(lineGuid, key, newTitle)) ? "written" : "deferred"; // the line is current; only the index write is (re)done
@@ -645,7 +694,7 @@ export async function openStore(data, events, deps) {
     for (const i of idxs) {
       const cur = /** @type {any} */ (current[i]).text;
       if (typeof cur?.title === "string" && cur.title !== oldTitle) continue; // a user-renamed link on the same line keeps its title (a35f)
-      next[i] = { type: "linkobj", text: { ...(typeof cur === "object" && cur ? cur : {}), link: typeof cur?.link === "string" ? cur.link : browseUrl(site, key), title: newTitle } };
+      next[i] = { type: "linkobj", text: { ...cur, title: newTitle } };
     }
     // Through replaceSegments, so the echo counts as this plugin's own write and not a user edit (28f).
     if (!(await replaceSegments(lineGuid, next, read))) return "deferred"; // an unconfirmed or overtaken write is never reported as written (8nb, by7.2)
@@ -666,7 +715,7 @@ export async function openStore(data, events, deps) {
     return out;
   };
 
-  const lines = { index, add, pins, eligibleForPaste, readSegments, replaceSegments, write, insertAfter, isSelfWrite, rewrite, namedKeys, settled, isHidden: (/** @type {string | null} */ g) => isHiddenEvent(g) };
+  const lines = { index, add, pins, eligibleForPaste, readSegments, replaceSegments, write, insertAfter, isSelfWrite, isOwnWrite, rewrite, namedKeys, settled, isHidden: (/** @type {string | null} */ g) => isHiddenEvent(g) };
 
   // ------------------------------------------------------------- ticket records
 
@@ -736,12 +785,10 @@ export async function openStore(data, events, deps) {
    * @param {any[]} items @param {Map<string, any>} byGuid every item of the record by guid
    */
   const deleteSubtrees = async (items, byGuid) => {
-    /** @param {any} i */
-    const depthOf = (i) => ancestorsOf(i, byGuid).length;
     // Placement is read before any await: a line the user moved meanwhile is theirs now (by7.1). A nested item may carry no record guid, so only a guid the snapshot had is compared. The whole ancestor chain is compared, so a child whose parent moved out is kept (fadb).
-    const chains = new Map(items.map((i) => [i.guid, ancestorsOf(i, byGuid).map((a) => a.guid)]));
-    for (const i of [...items].sort((a, b) => depthOf(b) - depthOf(a))) {
-      const parent = i.parent_guid ?? "", recGuid = i.record?.guid, chain = chains.get(i.guid) ?? [];
+    const placed = items.map((i) => ({ i, chain: ancestorsOf(i, byGuid).map((a) => a.guid) }));
+    for (const { i, chain } of placed.sort((a, b) => b.chain.length - a.chain.length)) {
+      const parent = i.parent_guid ?? "", recGuid = i.record?.guid;
       const fresh = await data.getLineItem(i.guid);
       if (!fresh || (fresh.parent_guid ?? "") !== parent || (recGuid && fresh.record?.guid !== recGuid)) continue;
       const now = (await fresh.getTreeContext()).ancestors.map((/** @type {any} */ a) => a.guid);
@@ -793,26 +840,28 @@ export async function openStore(data, events, deps) {
     rows: async () => {
       await refreshIds();
       const prefix = ticketId("");
+      const hashName = ticketProp("jira_hash", "Jira hash"); // read once: the loop below is synchronous
       /** @type {Array<{ key: string, hash: string, parts: { description?: string, comments?: string }, level?: "minimal" | "extended" | "complete", setId: string }>} */ const out = [];
       for (const [id, guid] of ids) {
         const key = id.slice(prefix.length);
         // the key goes into JQL unquoted, so anything but a whole issue key stays out
         if (!id.startsWith(prefix) || !isIssueKey(key)) continue;
-        out.push({ key, ...readStamp(data.getRecord(guid)?.prop(ticketProp("jira_hash", "Jira hash"))?.text()) });
+        out.push({ key, ...readStamp(data.getRecord(guid)?.prop(hashName)?.text()) });
       }
       return out;
     },
     /**
-     * Creates or updates the one record of a site plus key. A property is written only when
-     * `own.values` has it; a body part only when `rendered` has its markdown. The stamp is written
+     * Creates or updates the one record of a site plus key. A body part is written only when
+     * `rendered` has its markdown. The stamp is written
      * LAST, only after every part write succeeded: a failed write throws with the old stamp intact,
      * so plan() redoes the issue instead of skipping it on a half-written record (53o).
-     * @param {any} issue @param {{ hash: string, stamp?: string, values: Record<string, any> }} own @param {Record<string, string>} rendered
+     * @param {any} issue @param {{ hash: string, stamp?: string, summary: string }} own @param {Record<string, string>} rendered
      */
     upsert: async (issue, own, rendered) => {
       await ensureTickets();
       await refreshIds();
       const id = ticketId(issue.key);
+      // provision's save in ensureTickets invalidates handles fetched before it — their getLineItems reads a dead mirror (thymer-jira-ard). So the record is fetched after it.
       let rec = ids.has(id) ? data.getRecord(/** @type {string} */ (ids.get(id))) : null;
       if (!rec) {
         const guid = /** @type {PluginCollectionAPI} */ (ticketsCol).createRecord(issue.key); // synchronous; the title prop is set below
@@ -824,42 +873,35 @@ export async function openStore(data, events, deps) {
       }
       /** @param {string} fieldId @param {string} label @param {string | null} v */
       const set = (fieldId, label, v) => rec.prop(ticketProp(fieldId, label))?.set(v);
-      const v = own.values ?? {};
       set("jira_id", "Jira id", id);
       set("key", "Key", issue.key);
-      if ("summary" in v) rec.prop("title")?.set(v.summary ?? "");
-      // provision's save invalidates handles fetched before it — their getLineItems reads a dead mirror (thymer-jira-ard). Line work runs on a just-fetched record.
-      const live = data.getRecord(rec.guid) ?? rec;
-      if (rendered && typeof rendered.fieldsMd === "string") await writePart(live, "fields", rendered.fieldsMd);
-      if (rendered && typeof rendered.descriptionMd === "string") await writePart(live, "description", rendered.descriptionMd);
-      if (rendered && typeof rendered.commentsMd === "string") await writePart(live, "comments", rendered.commentsMd);
+      rec.prop("title")?.set(own.summary);
+      if (typeof rendered.fieldsMd === "string") await writePart(rec, "fields", rendered.fieldsMd);
+      if (typeof rendered.descriptionMd === "string") await writePart(rec, "description", rendered.descriptionMd);
+      if (typeof rendered.commentsMd === "string") await writePart(rec, "comments", rendered.commentsMd);
       set("jira_hash", "Jira hash", own.stamp ?? own.hash); // 53o: only after every part write succeeded
       return true;
     },
     /** The record guid of a key on the current site, or null. @param {string} key */
     guidOf: (key) => ids.get(ticketId(key)) ?? null,
-    /** A copy of the id to guid map: callers may keep it. */
-    ids: () => new Map(ids),
     /**
      * The daily orphan pass (kvl7.9): trashes a ticket record that no link-index entry (off ones too), no
      * result-note region key of this round, no upsert of this round for a target and no reference names.
      * A record goes only when its id was an orphan in the previous pass too, at most `max` trash calls
      * per pass, one at a time, and the round lock, the settled index, the entries and a getBackReferences
-     * of kind "line" (a ref or an embed in any live note) are checked right before each one. A trash counts
-     * when its record.updated event took the id out of the map; one with no event stays a candidate and is
-     * tried again next pass. The caller owns the gates of the round (a Stop, a failed read, linkAborted).
+     * of kind "line" (a ref or an embed in any live note) are checked right before each one. A trash whose
+     * record.updated event never took the id out of the map stays a candidate and is tried again next pass. The caller owns the gates of the round (a Stop, a failed read, linkAborted).
      * @param {{ regionKeys: Set<string>, skip: Set<string>, ownsRound: () => Promise<boolean>, max: number }} o
-     * @returns {Promise<{ trashed: number, candidates: number }>} `candidates` are the orphans of two passes in a row
      */
     trashOrphans: async ({ regionKeys, skip, ownsRound, max }) => {
-      if (!lines.settled() || !(await ownsRound())) return { trashed: 0, candidates: 0 }; // an unsettled index is no sighting either
+      if (!lines.settled() || !(await ownsRound())) return; // an unsettled index is no sighting either
       const keyOf = (/** @type {string} */ id) => id.slice(id.lastIndexOf("/") + 1);
-      /** @param {string} key */
-      const named = (key) => lines.namedKeys().has(key) || regionKeys.has(key) || skip.has(key);
-      const orphans = [...ids.keys()].filter((id) => !named(keyOf(id)));
+      /** @param {string} key @param {Set<string>} [known] the index keys, read fresh unless the caller holds one for a synchronous pass */
+      const named = (key, known = lines.namedKeys()) => known.has(key) || regionKeys.has(key) || skip.has(key);
+      const knownKeys = lines.namedKeys(); // one read for the filter; the ripe loop below reads fresh (kvl7.9)
+      const orphans = [...ids.keys()].filter((id) => !named(keyOf(id), knownKeys));
       const ripe = orphans.filter((id) => orphanSeen.has(id));
       orphanSeen = new Set(orphans); // the grace counts consecutive passes: a record that was no orphan this time starts again
-      let trashed = 0;
       let tried = 0;
       for (const id of ripe) {
         if (tried >= max) break;
@@ -874,9 +916,7 @@ export async function openStore(data, events, deps) {
         tried++;
         try { rec.trash(); } catch (e) { report(e); break; }
         for (let w = 0; w < 4 && ids.get(id) === guid; w++) await sleep(250); // the event may follow the call
-        if (ids.get(id) !== guid) trashed++;
       }
-      return { trashed, candidates: ripe.length };
     },
   };
 
@@ -893,6 +933,72 @@ export async function openStore(data, events, deps) {
    * @returns {any[]}
    */
   const resultLines = (region) => (region.cut < 0 ? [] : region.topLevel.slice(region.cut + 1).filter((i) => i.props?.[RESULT_META] != null));
+
+  /** The region's marker, then every later results marker: two devices that wrote before they saw each other made one each (nzes). @param {ReturnType<typeof pluginRegion>} region @returns {any[]} */
+  const resultMarkers = (region) => (region.cut < 0 ? [] : region.topLevel.slice(region.cut).filter((i) => i === region.marker || i.props?.[MARKER_META] === "results"));
+
+  /**
+   * The plugin's tables of a note: the children of a results marker that carry the table meta themselves.
+   * Any other table is the user's (data-loss guard, kvl7.25, nzes, igx3).
+   * @param {ReturnType<typeof pluginRegion>} region @returns {any[]}
+   */
+  const resultTables = (region) => {
+    const markers = new Set(resultMarkers(region).map((m) => m.guid));
+    return region.own.filter((i) => i.type === "table" && markers.has(i.parent_guid) && i.props?.[TABLE_META] != null);
+  };
+
+  /** The signature of the one table of the plugin in a region, or "" when none or several stand there or a result line does. @param {ReturnType<typeof pluginRegion>} region @returns {string} */
+  const shownSignature = (region) => {
+    const tables = resultTables(region);
+    return tables.length === 1 && !resultLines(region).length ? String(tables[0].props[TABLE_META]) : "";
+  };
+
+  /** Reads the note until `seen` accepts its region, at most `reads` times, and returns the last region: a fresh line is not in the list view right away (see writePart). @param {PluginRecord} rec @param {(region: ReturnType<typeof pluginRegion>) => boolean} seen @param {number} [reads] */
+  const readUntil = async (rec, seen, reads = 12) => {
+    let region = pluginRegion(await rec.getLineItems(false), rec.guid);
+    for (let n = 1; n < reads && !seen(region); n++) {
+      await sleep(750);
+      region = pluginRegion(await rec.getLineItems(false), rec.guid);
+    }
+    return region;
+  };
+
+  /** The region with its marker: an absent one is appended after the last top-level line and waited for. @param {PluginRecord} rec @param {ReturnType<typeof pluginRegion>} region */
+  const withMarker = async (rec, region) => {
+    if (region.marker) return region;
+    const after = region.topLevel.at(-1) ?? null;
+    announce(rec, after);
+    const made = await rec.createLineItem(null, after, "text", asSegs([{ type: "text", text: RESULT_MARKER_TEXT }]), { [MARKER_META]: "results" });
+    if (!made) throw new Error("the results marker line was not created");
+    region = await readUntil(rec, (r) => Boolean(r.marker));
+    if (!region.marker) throw new Error("the results marker line never became visible within 9 s");
+    return region;
+  };
+
+  /**
+   * Deletes `doomed`, result lines and tables of the snapshot `region`, with the lines the snapshot held
+   * below them. They are mapped to a fresh read: what left the region or its table meanwhile stays (by7.1).
+   * @param {PluginRecord} rec @param {ReturnType<typeof pluginRegion>} region @param {any[]} doomed
+   */
+  const deleteDoomed = async (rec, region, doomed) => {
+    if (!doomed.length) return;
+    const ids = new Set(doomed.map((l) => l.guid));
+    const held = [...region.byGuid.values()].filter((i) => ids.has(i.guid) || ancestorsOf(i, region.byGuid).some((a) => ids.has(a.guid)));
+    const now = pluginRegion(await rec.getLineItems(false), rec.guid);
+    /** A table counts only while it is still a child of the marker it had in the snapshot. */
+    const moved = new Set(doomed.filter((l) => l.type === "table" && now.byGuid.get(l.guid)?.parent_guid !== region.parentOf.get(l.guid)).map((l) => l.guid));
+    await deleteSubtrees(held.map((i) => now.byGuid.get(i.guid)).filter((i) => i && now.inRegion(i) && !moved.has(i.guid) && !ancestorsOf(i, now.byGuid).some((a) => moved.has(a.guid))), now.byGuid);
+  };
+
+  /** The last write of each result note. @type {Map<string, Promise<unknown>>} */ const noteWrites = new Map();
+  /** Runs `write` after the last write of the note settled, so a clear never reads a region that a slower write still fills (4wvc). @template T @param {string} noteGuid @param {() => Promise<T>} write @returns {Promise<T>} */
+  const inTurn = (noteGuid, write) => {
+    const next = (noteWrites.get(noteGuid) ?? Promise.resolve()).then(write, write);
+    noteWrites.set(noteGuid, next);
+    const settled = () => { if (noteWrites.get(noteGuid) === next) noteWrites.delete(noteGuid); };
+    next.then(settled, settled);
+    return next;
+  };
 
   /** @typedef {{ key: string, url: string, title?: string, recordGuid?: string | null }} ResultEntry */
 
@@ -940,18 +1046,18 @@ export async function openStore(data, events, deps) {
      * false with embeds off, or when the line is not visible yet (the next write finds it).
      * @param {string} lineGuid @param {string | null} recordGuid @param {string} [noteGuid] the note of the line; read from the line when absent
      * @param {any} [held] the handle of a line the caller just made or read: a fresh line is not readable by guid yet, and the child goes below this handle
+     * @param {ReturnType<typeof pluginRegion>} [region] the caller's read of the note; read here when absent
      * @returns {Promise<boolean>} true when the line holds the embed
      */
-    ensure: async (lineGuid, recordGuid, noteGuid, held) => {
+    ensure: async (lineGuid, recordGuid, noteGuid, held, region) => {
       if (!embedsOk) return false;
       const line = held ?? (await data.getLineItem(lineGuid));
       const rec = data.getRecord(noteGuid ?? line?.record?.guid ?? "");
       if (!line || !rec) return false;
-      const region = pluginRegion(await rec.getLineItems(false), rec.guid);
-      const ticketGuids = new Set(ids.values());
+      region ??= pluginRegion(await rec.getLineItems(false), rec.guid);
       const children = region.embedsOf(lineGuid);
       const [keep, ...dupes] = children.filter((i) => i.props?.itemref === recordGuid);
-      const stale = children.filter((i) => i.props?.itemref !== recordGuid && ticketGuids.has(i.props?.itemref));
+      const stale = children.filter((i) => i.props?.itemref !== recordGuid && [...ids.values()].includes(i.props?.itemref));
       // Insert first, delete after: a failed create keeps the old embed.
       if (recordGuid && !keep && !(await rec.createLineItem(line, null, "transclusion", null, { itemref: recordGuid }))) throw new Error(`the embed line below ${lineGuid} was not created`);
       await deleteSubtrees([...dupes, ...stale], region.byGuid);
@@ -960,11 +1066,17 @@ export async function openStore(data, events, deps) {
   };
 
   const results = {
-    /** The result keys the note's region holds, display order; { gone: true } when the note is missing or trashed. No write. @param {string} noteGuid */
+    /** True when the note is missing or trashed; reads no line. @param {string} noteGuid */
+    gone: (noteGuid) => !data.getRecord(noteGuid),
+    /** The ticket keys the note's region holds, result lines in display order, then the keys of the tables; `lines` is the keys of the result lines alone; `signature` is the one of the shown table (shownSignature). { gone: true } when the note is missing or trashed. No write. @param {string} noteGuid */
     read: async (noteGuid) => {
       const rec = data.getRecord(noteGuid);
       if (!rec) return { gone: /** @type {const} */ (true) };
-      return { keys: [...new Set(resultLines(pluginRegion(await rec.getLineItems(false), noteGuid)).map((l) => String(l.props[RESULT_META])))] };
+      const region = pluginRegion(await rec.getLineItems(false), noteGuid);
+      const signature = shownSignature(region);
+      const tableKeys = resultTables(region).flatMap((t) => String(t.props[TABLE_KEYS_META] ?? "").split(" ").filter(Boolean));
+      const lines = resultLines(region).map((l) => String(l.props[RESULT_META]));
+      return { keys: [...new Set([...lines, ...tableKeys])], lines, ...(signature ? { signature } : {}) };
     },
     /**
      * Makes the region hold exactly one link line per entry, in entry order, by diffing the region's
@@ -974,75 +1086,101 @@ export async function openStore(data, events, deps) {
      * top-level line without `jira.rkey` is read or written; the marker is appended after the last
      * top-level line when absent. An entry without a title keeps the shown title (a new line shows
      * the key until a title source supplies one). Deletes act on a re-read, so a line the user moved
-     * out of the region meanwhile stays (by7.1); a refused delete throws (by7.3).
+     * out of the region meanwhile stays (by7.1); a refused delete throws (by7.3). A table the
+     * plugin wrote goes too, so a list note never owns a table (kvl7.25).
      * @param {string} noteGuid @param {ResultEntry[]} entries
      */
-    write: async (noteGuid, entries) => {
+    write: (noteGuid, entries) => inTurn(noteGuid, async () => {
       const rec = data.getRecord(noteGuid);
       if (!rec) return { gone: /** @type {const} */ (true) };
       /** @type {Map<string, ResultEntry>} */ const want = new Map();
       for (const e of entries) if (!want.has(e.key)) want.set(e.key, e);
-      let region = pluginRegion(await rec.getLineItems(false), noteGuid);
-      if (!region.marker) {
-        if (!want.size) return { keys: [], changed: 0 }; // absent and nothing to show: no marker, nothing written
-        const made = await rec.createLineItem(null, region.topLevel.at(-1) ?? null, "text", asSegs([{ type: "text", text: RESULT_MARKER_TEXT }]), { [MARKER_META]: "results" });
-        if (!made) throw new Error("the results marker line was not created");
-        for (let w = 0; w < 12 && !region.marker; w++) { // a fresh line is not in the list view right away (see writePart)
-          region = pluginRegion(await rec.getLineItems(false), noteGuid);
-          if (!region.marker) await sleep(750);
-        }
-        if (!region.marker) throw new Error("the results marker line never became visible within 9 s");
-      }
+      const read = pluginRegion(await rec.getLineItems(false), noteGuid);
+      if (!read.marker && !want.size) return { keys: [], changed: 0 }; // absent and nothing to show: no marker, nothing written
+      const region = await withMarker(rec, read);
       /** The first line of a key stays; a later one and a key not wanted are doomed. @type {Map<string, any>} */ const keep = new Map();
-      /** @type {any[]} */ const doomed = [];
+      /** @type {any[]} */ const doomed = resultTables(region);
       for (const l of resultLines(region)) { const k = String(l.props[RESULT_META]); if (want.has(k) && !keep.has(k)) keep.set(k, l); else doomed.push(l); }
-      /** Guids of the marker and the kept lines in display order, kept current as lines are made and moved. */
-      const seq = [region.marker.guid, ...resultLines(region).filter((l) => keep.get(String(l.props[RESULT_META])) === l).map((l) => l.guid)];
+      const kept = resultLines(region).filter((l) => keep.get(String(l.props[RESULT_META])) === l);
+      const order = [...want.keys()];
+      const run = inPlace(kept.map((l) => order.indexOf(String(l.props[RESULT_META]))));
+      /** The kept lines that stay: every other line is placed after its predecessor, around them. */
+      const stays = new Set(kept.filter((_, i) => run.has(i)));
       let changed = 0; // result lines created, updated, moved or deleted; the marker is not one; embed writes are not result lines
+      /** @type {string[]} */ const created = [];
       /** The line of each wanted key after the loop below. @type {Map<string, any>} */ const lineOf = new Map();
       /** The line the next one follows: the marker, then each entry's line. @type {any} */ let prev = region.marker;
       for (const [key, e] of want) {
         const line = keep.get(key);
         if (!line) {
+          announce(rec, prev);
           const made = await rec.createLineItem(null, prev, "text", asSegs(resultSegments({ title: e.title ?? key, url: e.url })), { [RESULT_META]: key });
           if (!made) throw new Error(`the result line of ${key} was not created`);
-          seq.splice(seq.indexOf(prev.guid) + 1, 0, made.guid);
           changed++;
+          created.push(made.guid);
           prev = made;
           lineOf.set(key, made);
           continue;
         }
         const next = resultSegments({ title: e.title ?? line.segments?.[0]?.text?.title ?? key, url: e.url });
         if (JSON.stringify(next) !== JSON.stringify(line.segments) && (await replaceSegments(line.guid, next, line.segments))) changed++; // a concurrent edit makes it return false: the user's text stays
-        const at = seq.indexOf(line.guid);
-        if (seq[at - 1] !== prev.guid) {
+        if (!stays.has(line)) {
           const fresh = await data.getLineItem(line.guid); // a held handle may no-op (see deleteSubtrees)
           if (!fresh || !(await fresh.move(null, prev))) throw new Error(`the result line of ${key} could not be moved`);
-          seq.splice(at, 1);
-          seq.splice(seq.indexOf(prev.guid) + 1, 0, line.guid);
           changed++;
         }
         prev = line;
         lineOf.set(key, line);
       }
-      // undefined: no ticket record known, the line's children stay. null: no card at this level; ensure runs only for a kept line whose snapshot shows a ticket card, so a new or card-free line costs no read.
-      const ticketGuids = new Set(ids.values());
+      // undefined: no ticket record known, the line's children stay.
       for (const [key, e] of want) {
         if (e.recordGuid === undefined) continue;
         const line = lineOf.get(key);
-        if (e.recordGuid === null && !region.embedsOf(line.guid).some((i) => ticketGuids.has(i.props?.itemref))) continue;
-        await embeds.ensure(line.guid, e.recordGuid, noteGuid, line);
+        await embeds.ensure(line.guid, e.recordGuid, noteGuid, line, region);
       }
-      if (doomed.length) {
-        // The lines the snapshot held under a doomed one, mapped to a fresh read: only those still in the region go (by7.1).
-        const doomedIds = new Set(doomed.map((l) => l.guid));
-        const held = [...region.byGuid.values()].filter((i) => doomedIds.has(i.guid) || ancestorsOf(i, region.byGuid).some((a) => doomedIds.has(a.guid)));
-        const now = pluginRegion(await rec.getLineItems(false), noteGuid);
-        await deleteSubtrees(held.map((i) => now.byGuid.get(i.guid)).filter((i) => i && now.inRegion(i)), now.byGuid);
-        changed += doomed.length; // shortcut: a doomed line the user moved out meanwhile still counts, a child does not
-      }
+      await deleteDoomed(rec, region, doomed);
+      changed += doomed.length; // shortcut: a doomed line the user moved out meanwhile still counts, a child does not
+      if (created.length) await readUntil(rec, (r) => created.every((guid) => r.byGuid.has(guid))); // the next write of the note must see them
       return { keys: [...want.keys()], changed };
-    },
+    }),
+    /**
+     * Makes the region hold one native table of the plugin, as a child of its first marker (kvl7.25). An equal
+     * `signature` writes nothing. Otherwise the new table goes in and gets its signature and keys, then the
+     * plugin's older tables and the lines of a list go. A failed insert or tag removes the new table and keeps
+     * the old one, whose signature differs, so the next round writes again. Tables of the user stay (igx3).
+     * shortcut: a stop of the app between the insert and the tag (4 to 133 ms) leaves one untagged table, which
+     * counts as the user's, and a table the user makes or pastes under the marker in that window can be taken
+     * for the new one; upgrade when the SDK returns the lines an insert made.
+     * @param {string} noteGuid @param {string[]} keys the tickets of the rows @param {string} signature @param {string} md
+     */
+    writeTable: (noteGuid, keys, signature, md) => inTurn(noteGuid, async () => {
+      const rec = data.getRecord(noteGuid);
+      if (!rec) return { gone: /** @type {const} */ (true) };
+      const region = await withMarker(rec, pluginRegion(await rec.getLineItems(false), noteGuid));
+      if (shownSignature(region) === signature) return { keys, changed: 0 };
+      const doomed = [...resultTables(region), ...resultLines(region)];
+      /** The untagged tables under the marker that are new since `region`; a table the user moved there meanwhile is not. @param {ReturnType<typeof pluginRegion>} r */
+      const added = (r) => r.own.filter((i) => i.type === "table" && i.parent_guid === region.marker.guid && i.props?.[TABLE_META] == null && !region.byGuid.has(i.guid));
+      /** @type {ReturnType<typeof pluginRegion> | null} */ let now = null;
+      tableWrites.set(noteGuid, true);
+      try {
+        if (!(await rec.insertFromMarkdown(md, region.marker, null))) throw new Error("the result table was not written");
+        tableWrites.set(noteGuid, true); // again: a slow insert must not use up the window of its own events
+        now = await readUntil(rec, (r) => added(r).length > 0);
+        const tables = added(now);
+        if (tables.length !== 1) throw new Error(tables.length ? "the new result table could not be told apart from another new table" : "the new result table never became visible within 9 s");
+        if (!(await tables[0].setMetaProperties({ [TABLE_META]: signature, [TABLE_KEYS_META]: keys.join(" ") }))) throw new Error("the result table could not be marked");
+      } catch (e) {
+        try {
+          now ??= await readUntil(rec, () => true, 1); // a failed insert can still have made its table
+          const tables = added(now);
+          if (tables.length === 1) await deleteDoomed(rec, now, tables); // else each round would add a table
+        } catch { /* the first error names the cause */ }
+        throw e;
+      }
+      await deleteDoomed(rec, region, doomed);
+      return { keys, changed: 1 };
+    }),
   };
 
   /** @type {Promise<PluginCollectionAPI[]> | null} */ let tickRead = null;
@@ -1148,7 +1286,7 @@ export async function openStore(data, events, deps) {
       if (!Array.isArray(item.segments)) continue;
       added += await indexLine(item);
     }
-    if (added) await state.clearLinksWatermark(); // the batch age no longer describes what is on screen
+    if (added) await state.setWatermark("links", null); // the batch age no longer describes what is on screen
   }
 
   // ------------------------------------------------------------- events
@@ -1172,96 +1310,106 @@ export async function openStore(data, events, deps) {
    */
   const gated = (fn) => (ev) => {
     const guid = ev.collectionGuid;
-    /** @param {any} e */
-    const run = (e) => {
-      if (e.recordGuid && isHiddenEvent(e.collectionGuid)) ownRecords.add(e.recordGuid);
-      fn(e);
+    const run = () => {
+      if (ev.recordGuid && isHiddenEvent(ev.collectionGuid)) ownRecords.add(ev.recordGuid);
+      fn(ev);
     };
-    if (!guid || hiddenGuids.has(guid) || plainGuids.has(guid)) run(ev);
-    else guarded(classify(guid).then(() => run(ev)));
+    if (!guid || hiddenGuids.has(guid) || plainGuids.has(guid)) run();
+    else guarded(classify(guid).then(run));
   };
 
   /** Every subscription openStore made, so off() can remove them all on unload (dcy/S16). @type {string[]} */
   const subIds = [];
-  /** Registers one events.on subscription and keeps its handler id for off(). The cast carries
+  /** Registers one events.on subscription, on every collection unless told otherwise, and keeps its handler id for off(). The cast carries
    * the dynamic event name past the SDK's per-name overloads; every caller here is a literal.
    * @param {string} name @param {(ev: any) => void} fn @param {any} [options] */
-  const listen = (name, fn, options) => {
+  const listen = (name, fn, options = { collection: "*" }) => {
     const id = /** @type {any} */ (events).on(name, fn, options);
     if (id != null) subIds.push(id); // test stubs may return nothing from on() (dcy)
   };
-  /** listen() for a workspace-wide handler that must never see a marked collection as user data. @param {string} name @param {(ev: any) => void} fn @param {any} options */
-  const listenGated = (name, fn, options) => listen(name, gated(fn), options);
+  /** listen() for a workspace-wide handler that must never see a marked collection as user data. @param {string} name @param {(ev: any) => void} fn */
+  const listenGated = (name, fn) => listen(name, gated(fn));
+  /** The line events of the data collection. @param {string} name @param {(guid: string, ev: any) => void} fn */
+  const listenData = (name, fn) => listen(name, (ev) => {
+    if (ev.collectionGuid === dataCol?.getGuid() && ev.lineItemGuid) fn(ev.lineItemGuid, ev);
+  });
+  /** The local user's line events, never this plugin's own data. @param {string} name @param {(guid: string, ev: any) => void} fn */
+  const listenUser = (name, fn) => listenGated(name, (ev) => {
+    if (ev.source.isLocal && !isHiddenEvent(ev.collectionGuid) && ev.lineItemGuid) fn(ev.lineItemGuid, ev);
+  });
+
+  /** An undeleted line: null when its event fires, readable a moment later, and no second event follows (live probe, hq7r). Null when it stays gone for 3 s. @param {string} guid */
+  const restored = async (guid) => {
+    let line = await data.getLineItem(guid);
+    for (let w = 0; w < 12 && !line; w++) {
+      await sleep(250);
+      line = await data.getLineItem(guid);
+    }
+    return line;
+  };
 
   await resolveCollections();
   await rebuildIndex();
 
   // The data-collection scope keeps the in-memory index current with every device's writes.
-  listen("lineitem.created", (ev) => {
-    if (ev.collectionGuid !== dataCol?.getGuid() || !ev.lineItemGuid) return;
-    const e = entryFrom(ev.lineItemGuid, ev.metaProperties);
+  listenData("lineitem.created", (guid, ev) => {
+    const e = entryFrom(guid, ev.metaProperties);
     if (e) putEntry(e);
-  }, { collection: "*" });
-  listen("lineitem.updated", (ev) => {
-    if (ev.collectionGuid !== dataCol?.getGuid() || !ev.lineItemGuid) return;
+  });
+  listenData("lineitem.updated", (guid, ev) => {
     const changed = ev.metaProperties;
     if (!changed || !(LINK_META in changed)) return;
-    const e = entryFrom(ev.lineItemGuid, changed);
+    const e = entryFrom(guid, changed);
     if (e) putEntry(e);
-    else guarded(removeWhere((x) => x.guid === ev.lineItemGuid)); // the meta was cleared
-  }, { collection: "*" });
-  listen("lineitem.deleted", (ev) => {
-    if (ev.collectionGuid !== dataCol?.getGuid() || !ev.lineItemGuid) return;
-    guarded(removeWhere((x) => x.guid === ev.lineItemGuid));
-  }, { collection: "*" });
-  listen("lineitem.undeleted", (ev) => {
-    if (ev.collectionGuid !== dataCol?.getGuid() || !ev.lineItemGuid) return;
-    const guid = ev.lineItemGuid;
+    else guarded(removeWhere((x) => x.guid === guid)); // the meta was cleared
+  });
+  listenData("lineitem.deleted", (guid) => guarded(removeWhere((x) => x.guid === guid)));
+  listenData("lineitem.undeleted", (guid) => {
     guarded((async () => {
-      const l = await data.getLineItem(guid); // the event carries no meta, so re-read the restored line
+      const l = await restored(guid); // the event carries no meta, so re-read the restored line
       const e = l ? entryFrom(l.guid, l.props) : null;
       if (e) putEntry(e);
     })());
-  }, { collection: "*" });
+  });
 
   // The workspace-wide listeners serve the local user's actions and ignore this plugin's own data.
-  listenGated("lineitem.deleted", (ev) => {
-    if (!ev.source.isLocal || isHiddenEvent(ev.collectionGuid)) return;
-    const guid = ev.lineItemGuid;
-    if (!guid) return;
+  listenUser("lineitem.deleted", (guid) => {
     guarded(removeWhere((e) => !e.off && e.line === guid)); // an off entry outlives the line's delete, so undelete never re-attaches it (mot)…
-    for (const e of entries.values()) if (e.off && e.line === guid && e.level) guarded(dropPin(e)); // …but its pin ends with the line (kvl7.21)
-  }, { collection: "*" });
-  listenGated("lineitem.updated", (ev) => {
-    if (!ev.source.isLocal || isHiddenEvent(ev.collectionGuid)) return;
-    const guid = ev.lineItemGuid;
-    if (!guid) return;
+    for (const e of entries.values()) if (e.off && e.line === guid && e.level) guarded(patchEntry(e, { level: undefined })); // …but its pin ends with the line (kvl7.21)
+  });
+  listenUser("lineitem.updated", (guid, ev) => {
     const edited = ev.getSegments();
     if (edited && lines.isSelfWrite(guid, edited)) return; // our own write echoing back — the one owner of that comparison (90c)
+    selfWrites.delete(guid); // a real edit ends the signature: a later edit back to the written segments is the user's (0ya8)
     recentEdits.set(guid, true);
     if (!ev.hasSegments() || !edited) return;
     /** @type {Set<string>} */ const present = new Set();
     const here = normalizeSite(getSite());
     /** @type {Map<string, string>} the host each key's link points at: the configured site wins, else the first */ const hostOf = new Map();
     for (const s of edited) for (const k of linkedKeys(s)) { present.add(k.key); if (!hostOf.has(k.key) || k.host === here) hostOf.set(k.key, k.host); } // a link of any site stays, as in rewrite (22s.8)
+    const linked = edited.flatMap((/** @type {any} */ s) => (s.type === "linkobj" ? keysOf(s, here).map((k) => ({ key: k.key, title: typeof s.text?.title === "string" ? s.text.title : "" })) : []));
     guarded((async () => {
       await removeWhere((e) => e.line === guid && !present.has(e.key)); // a tracked link left the line — off entries go with it (mot)
-      for (const e of [...entries.values()]) { // a pin follows the site its link points at, so another host's key never raises a level here (kvl7.29)
-        const host = e.line === guid && e.level ? hostOf.get(e.key) : undefined;
+      for (const e of [...entries.values()]) { // an entry follows the site its link points at: a round asks and pins only the configured one (kvl7.29, gy9t)
+        const host = e.line === guid ? hostOf.get(e.key) : undefined;
         if (host && host !== (e.site ?? here)) await patchEntry(e, { site: host });
       }
+      for (const { key, title } of linked) { // a link split or joined onto this line keeps updating (0ya8)
+        const at = ekey(guid, key);
+        if (entries.has(at) || !sourceOf(key, title)) continue;
+        if (!(await eligibleForPaste(guid))) break;
+        const source = sourceOf(key, title); // both again: another event may have run during the await
+        if (!source || entries.has(at) || attaching.has(at)) continue;
+        attaching.add(at);
+        dropped.delete(key);
+        try { await add(guid, key, title, source.level); } finally { attaching.delete(at); }
+      }
     })());
-  }, { collection: "*" });
-  listenGated("lineitem.undeleted", (ev) => {
-    if (!ev.source.isLocal || isHiddenEvent(ev.collectionGuid)) return;
-    const guid = ev.lineItemGuid;
-    if (!guid) return;
-    guarded(reIndexLine(guid).then((added) => (added ? state.clearLinksWatermark() : undefined)));
-  }, { collection: "*" });
-  listenGated("lineitem.moved", (ev) => {
-    if (!ev.source.isLocal || isHiddenEvent(ev.collectionGuid)) return;
-    const guid = ev.lineItemGuid;
-    if (!guid) return;
+  });
+  listenUser("lineitem.undeleted", (guid) => {
+    guarded(restored(guid).then(() => reIndexLine(guid)).then((added) => (added ? state.setWatermark("links", null) : undefined)));
+  });
+  listenUser("lineitem.moved", (guid) => {
     guarded((async () => {
       const line = await data.getLineItem(guid); // a move carries no meta, so re-read the line and its subtree (d548)
       if (!line) return;
@@ -1269,15 +1417,15 @@ export async function openStore(data, events, deps) {
       /** @type {Set<string>} */ const moved = new Set([guid, ...(await line.getTreeContext()).descendants.map((/** @type {any} */ d) => d.guid)]);
       for (const e of lines.index()) if (moved.has(e.line) && e.page !== page) await add(e.line, e.key, e.title); // off entries stay untouched (mot)
     })());
-  }, { collection: "*" });
+  });
   listenGated("record.updated", (ev) => {
     guarded(syncRecordEvent(ev)); // the id map stays current on every device
     if (!ev.source.isLocal || isHiddenEvent(ev.collectionGuid)) return;
     if (ev.trashed === true && ev.recordGuid) guarded(dropTrashedPage(ev.recordGuid)); // an off entry survives the trash too (mot)
     else if (ev.trashed === false && ev.recordGuid) guarded(reIndexRecord(ev.recordGuid));
-  }, { collection: "*" });
-  listenGated("record.created", (ev) => guarded(syncRecordEvent(ev)), { collection: "*" }); // a ticket record is plugin-owned the moment any device makes it: gated() owns it (8fv)
-  listen("record.moved", (ev) => guarded(syncRecordEvent(ev)), { collection: "*" });
+  });
+  listenGated("record.created", (ev) => guarded(syncRecordEvent(ev))); // a ticket record is plugin-owned the moment any device makes it: gated() owns it (8fv)
+  listen("record.moved", (ev) => guarded(syncRecordEvent(ev)));
   let resolving = false;
   let resolveAgain = false;
   /** Re-reads the hidden collections and the link index from scratch; a call during a running one makes it run once more (klh). */
@@ -1317,8 +1465,8 @@ export async function openStore(data, events, deps) {
       if (c) adopt(c.getConfiguration()?.custom);
     })());
   };
-  listen("collection.created", adoptLower, { collection: "*" }); // a late sync may deliver the marked collection only as created
-  listen("collection.updated", adoptLower, { collection: "*" });
+  listen("collection.created", adoptLower); // a late sync may deliver the marked collection only as created
+  listen("collection.updated", adoptLower);
 
   /** Removes every listener openStore registered — no handler may survive a plugin unload (dcy/S16). */
   const off = () => { for (const id of subIds) /** @type {any} */ (events).off?.(id); }; // stubs may have no off()

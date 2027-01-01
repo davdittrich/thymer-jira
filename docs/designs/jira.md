@@ -92,7 +92,10 @@ requests.
     1.  **Refresh only while Jira data is on screen.** A refresh round starts
         when a page with a Jira link or the result note of a query is opened or
         focused, and the last round is 10 minutes old or more. With no Jira data
-        on screen, the plugin sends no request.
+        on screen, the plugin sends no request. One exception: a save of a new
+        or changed query, of a changed site, template, level or field list, or
+        during a round starts one round on the device that saved, whatever the
+        age.
     2.  **One round covers the whole workspace.** A round refreshes every
         linked ticket, every stored ticket and every query, not only what is on
         screen. Pages opened later in the same 10 minutes cost no request. A
@@ -108,8 +111,9 @@ requests.
     4.  **Only changed tickets travel.** A refresh asks
         `key in (...) AND updated >= <watermark>` (links) or
         `<user JQL> AND updated >= <watermark>` (sync). When nothing changed,
-        the cost is one keys-only search and one batch search per query, and one
-        search per link chunk. The batch searches return at most the tickets
+        the cost is one membership search (key and `updated`) and one batch search per query, and one
+        search per link chunk. A key whose `updated` in the membership the filter
+        would drop is in no chunk. The batch searches return at most the tickets
         updated inside the 2-minute overlap window, and nothing is written
         (skipped by hash).
     5.  **Comments come with the search (Stage 0).** The complete level reads
@@ -163,8 +167,8 @@ requests.
 *   OAuth, a second Jira account, and org-mode support.
 *   A relay or any other server.
 *   Faithful rendering of Jira rich text. Descriptions and comments arrive as
-    Atlassian Document Format (ADF). The plugin converts paragraphs, lists and
-    code, renders mentions as their text, and replaces tables and media with a
+    Atlassian Document Format (ADF). The plugin converts paragraphs, lists,
+    code and tables, renders mentions as their text, and replaces media with a
     placeholder pointing to Jira.
 *   Trashing a ticket record at once when a ticket leaves a query. Only the
     daily orphan pass trashes records, and only those that nothing names.
@@ -238,8 +242,8 @@ requests.
     "Use the open note" button.
 *   **Then**: the command text becomes one code segment, so it never fires
     again. The plugin saves the query for the note and reloads. After the
-    reload, a round fills the note when the last round is 10 minutes old or
-    more. Otherwise "Jira: Refresh now" does it. The note then holds a marker
+    reload, a round fills the note at once, whatever the age of the last
+    round. The note then holds a marker
     line and one link line per ticket, in query order, with the record of the
     ticket embedded below each line. Later rounds update the records of changed
     tickets only. The user's own lines in the note survive. A ticket that
@@ -320,14 +324,14 @@ tests use the same interface. No module exists only to pass calls through.
 | Module | Interface | What it hides |
 | --- | --- | --- |
 | `jira.js` | `async connect({ site, token, cloudId?, fetch, now, sleep, pace, cancelled })` returns `Promise<{ cloudId, cancelled(), me(), fields(), search(jql, fields, opts?) }>`. `me()` includes `timeZone`. `fields()` lists the Jira fields of the site. `search` is an async iterator of issues. Every failure is a thrown `JiraError` with one `kind`. | Site normalization, cloud ID lookup, gateway URL, Bearer header, origin pin, `redirect: "error"`, pacing, `Retry-After`, timeouts, `nextPageToken` paging, page size, status-to-kind mapping, pure masking of the token in messages. Adapted from `../thymer-todo/src/vikunja.js:393-471`. |
-| `issue.js` (pure) | `keysOf(segment, site)`, `render(template, issue)`, `fieldsFor(level, template, fields?)`, `levelFields(fields, level)`, `owned(level, issue, list?)`, `readStamp(text)`, `stale(row, level, fields?)`, `plan(issues, rows, level, fields?)`, `resolveLevel(target, config)`, `highestLevel(levels)`, `fieldsMd(list, issue)`, `fieldText(value)`, `toMarkdown(adf)`, `formatComments(comments, timeZone, total)`, `formatJqlTime(epochMs, timeZone)`, `withUpdatedFilter(jql, since, order?)`, `unknownTokens(template)`, `linkTitle(issue, template)`, `linkify(segments, site, template, issues)`, `resultSegments({ title, url })`, `browseUrl(site, key)`, `normalizeSite(site)`, `redact(text, token)` | Key and URL syntax, the token table of the template, the levels and their field lists, what each level owns, the value hash and the stamp, the ADF node table, comment formatting, JQL time and `ORDER BY`-safe filter formatting, and the rules "Jira wins on owned fields", "skip unchanged" and "a higher stored level is never stale". |
-| `store.js` | `recordName(data, guid)` returns a record's name, `""` for an unknown guid, and needs no opened store. `openStore(data, events, deps?)` returns `{ state, tickets, lines, results, embeds, off }`. `state` exposes `getRound`, `setRound`, `getWatermark`, `setWatermark`, `clearLinksWatermark`, `getReconciled` and `setReconciled`. `tickets` provides `rows()`, `upsert(issue, owned, rendered)`, `guidOf(key)`, `ids()` and `trashOrphans(opts)`. `lines` provides `index`, `add`, `pins`, `namedKeys`, `settled`, `eligibleForPaste`, `readSegments`, `replaceSegments`, `write`, `insertAfter`, `isSelfWrite`, `isHidden` and `rewrite`. `results` provides `read(note)` and `write(note, entries)`. `embeds` provides `ok()` and `ensure(line, record, note?, held?)`. | Every SDK call, the hidden "Jira data" and "Jira tickets" collections with lowest-GUID tie-breaking, reserved meta lines (`../thymer-todo/src/thymer.js:8,127-146`), ticket property provisioning, the Jira-ID-to-record map and the `(line, key)` link index kept current by events and `'reload'`, the body parts of a ticket record, the result region of a note, the embed child of a result line, the startup embed self-check, the orphan trash, bottom-up line deletion. |
-| `refresh.js` | `blockedBy({ now, round, running, authHalt, hasToken, siteMismatch, localCooldownUntil })` returns the first closed gate, or `null` when a round may start; `gatesOpen(...)` is the gate subset that Paste shares. `refresh({ jira, store, config, session, now, reconcile })` returns `{ fetched, written, halted?, errors? }`. `upsertKeys(round, keys, level)` and `upsertNow(deps, keys, level)` fetch and upsert keys at a level (the Embed command uses the second). | The 10-minute rule, the shared round start time, when a failure starts the local and shared cooldowns (`coolDown`; the wait is `jira.js`'s `cooldownMs`), `session` updates (`issueCache`, `lastIssue`, `timeZone`, `localCooldownUntil`), watermark fingerprints, the keys-only membership of each query, the level of each key, field queries per level, `400` chunk bisection, applying the plan, writing the result regions, advancing watermarks, the daily pass (`jira.reconciled`: the recheck of marked links and the orphan pass). |
-| `device.js` | `readAuth()`, `writeAuth(auth)`, `clearAuth()`, `replaceAuth(expected, next)`, `identityChanged(stored, site, token, cloudId?)` | `localStorage` key `davdittrich.jira.auth`; a writer that awaited writes only over the auth it read (`replaceAuth`). Adapted from `../thymer-todo/src/device.js`. |
-| `settings.js` | `openSettings(owner, panel, session)`, `cloudIdToSave(...)`, `resolveFieldEntries(text, known)` | Settings panel DOM, live template preview against `session.lastIssue`, the field list of each level, the query rows (JQL, level, note) with "Use the open note", Test connection, Clear token. Adapted from `../thymer-todo/src/settings.js`. |
+| `issue.js` (pure) | `keysOf(segment, site)`, `render(template, issue)`, `fieldsFor(level, template, fields?)`, `levelFields(fields, level)`, `owned(level, issue, list?)`, `readStamp(text)`, `stale(row, level, fields?)`, `plan(issues, rows, level, fields?)`, `resolveLevel(target, config)`, `highestLevel(levels)`, `fieldsMd(list, issue)`, `fieldText(value, cell?)`, `tableColumns(fields, level)`, `tableSignature(columns, tickets, site)`, `resultTable(columns, issues, site)`, `toMarkdown(adf, tables = true)`, `formatComments(comments, timeZone, total)`, `formatJqlTime(epochMs, timeZone)`, `withUpdatedFilter(jql, since, order?)`, `unknownTokens(template)`, `linkTitle(issue, template)`, `linkify(segments, site, template, issues)`, `resultSegments({ title, url })`, `browseUrl(site, key)`, `normalizeSite(site)`, `redact(text, token)` | Key and URL syntax, the token table of the template, the levels and their field lists, what each level owns, the value hash and the stamp, the ADF node table, the cell text, columns, size and signature of a result table, comment formatting, JQL time and `ORDER BY`-safe filter formatting, and the rules "Jira wins on owned fields", "skip unchanged" and "a higher stored level is never stale". |
+| `store.js` | `recordName(data, guid)` returns a record's name, `""` for an unknown guid, and needs no opened store. `openStore(data, events, deps?)` returns `{ state, tickets, lines, results, embeds, off }`. `state` exposes `getRound`, `setRound`, `getWatermark`, `setWatermark`, `getReconciled` and `setReconciled`. `tickets` provides `rows()`, `upsert(issue, owned, rendered)`, `guidOf(key)` and `trashOrphans(opts)`. `lines` provides `index`, `add`, `pins`, `namedKeys`, `settled`, `eligibleForPaste`, `readSegments`, `replaceSegments`, `write`, `insertAfter`, `isSelfWrite`, `isOwnWrite`, `isHidden` and `rewrite`. `results` provides `gone(note)`, `read(note)`, `write(note, entries)` and `writeTable(note, keys, signature, md)`. `embeds` provides `ok()` and `ensure(line, record, note?, held?, region?)`. | Every SDK call, the hidden "Jira data" and "Jira tickets" collections with lowest-GUID tie-breaking, reserved meta lines (`../thymer-todo/src/thymer.js:8,127-146`), ticket property provisioning, the Jira-ID-to-record map and the `(line, key)` link index kept current by events and `'reload'`, the body parts of a ticket record, the result region of a note, the embed child of a result line, the startup embed self-check, the orphan trash, bottom-up line deletion. |
+| `refresh.js` | `blockedBy({ now, round, running, authHalt, hasToken, hasSite, siteMismatch, localCooldownUntil })` returns the first closed gate, or `null` when a round may start; `closedGate(...)` names the first closed gate of the subset that Paste shares. `refresh({ jira, store, config, session, now, reconcile })` returns `{ fetched, written, halted?, errors? }`. `upsertKeys(round, keys, level)` and `upsertNow(deps, keys, level)` fetch and upsert keys at a level (the Embed command uses the second, which takes no round lock). | The 10-minute rule, the shared round start time, when a failure starts the local and shared cooldowns (`coolDown`; the wait is `jira.js`'s `cooldownMs`), `session` updates (`issueCache`, `lastIssue`, `timeZone`, `localCooldownUntil`), watermark fingerprints, the membership of each query (key and `updated`), the level of each key, field queries per level, `400` chunk bisection, applying the plan, writing the result regions, advancing watermarks, the daily pass (`jira.reconciled`: the recheck of marked links and the orphan pass). |
+| `device.js` | `readAuth()`, `writeAuth(auth)`, `clearAuth()`, `replaceAuth(expected, next)`, `identityChanged(stored, site, token, cloudId?)`, `sessionAuth(session, auth?)` | `localStorage` key `davdittrich.jira.auth`; a writer that awaited writes only over the auth it read (`replaceAuth`). Adapted from `../thymer-todo/src/device.js`. |
+| `settings.js` | `openSettings(owner, panel, session)`, `cloudIdToSave(...)`, `resolveFieldEntries(text, known, stored?)` | Settings panel DOM, live template preview against `session.lastIssue` (or the sample `SAMPLE_ISSUE`, shown as `Example:`, until one is synced), the field list of each level, the query rows (JQL, level, note, form) with "Use the open note", Test connection, Clear token. Adapted from `../thymer-todo/src/settings.js`. |
 | `paste.js` | `runPaste(deps, lineGuid, restarts)`, `fetchIssues(deps, auth, keys)`, `siteMismatchOf(auth, cfgSite)`; every collaborator (`store`, `auth`, `cfg`, `session`, `connect`, `setStatus`, `describe`, `schedule`, `siteMismatch`, `claimsLine`) arrives in `deps` | The paste journey: the segment scan and self-write check, which lines are eligible, a skip for a line that a line command claims, one `key in (...)` search for the keys of a line (no session cache, so a links watermark never needs clearing), negative caching of rejected tokens, the restart cap of three, and the single `replaceSegments` write plus link indexing. |
 | `thymer-line-commands` (package) | `createLineCommands({ events, ui, data, plugin, workspace, write, isHidden? })` returns `{ register, claimsLine, off }` | The `!name args` syntax, the registry on `globalThis` that plugins share, the one handler that runs any plugin's command and opens the list at a lone `!`, the hidden-collection predicates that plugins register, and the rule that a command counts only while its plugin's copy is live. It writes no line: a pick calls the writer of the picked command with `expected`. It reads the command line itself through the host's `data.getLineItem`: the one SDK line call outside `store.js`, because a copy bundled in another plugin has no store. The plugin takes it as a Git dependency pinned at `v1.0.1`. |
-| `plugin.js` | Thymer plugin entry | In-memory `session` state (`{ issueCache, notFound, lastIssue, timeZone, authHalt, localCooldownUntil, running }`), `siteMismatch` check, `describe(err)` error formatting, event wiring, paste handler, active-panel check (`ui.getActivePanel()`), the palette commands, the line commands `!jira` and `!jira-jql`, query setup, status bar. |
+| `plugin.js` | Thymer plugin entry | In-memory `session` state (`{ issueCache, notFound, lastIssue, timeZone, authHalt, localCooldownUntil, running }`), `siteMismatch` check, `describe(err)` error formatting, event wiring, paste handler, active-panel check (`ui.getActivePanel()`), the palette commands, the line commands `!jira`, `!jira-jql` and `!jira-table`, query setup, status bar. |
 
 Deletion test: removing any module spreads its rules over the others or drops
 its boundary.
@@ -357,11 +361,11 @@ maps). `jira.js` runs against a stubbed `fetch` with a fake clock. Only
 | --- | --- | --- |
 | Token | `localStorage`, per device | Never shared. Same model as `../thymer-todo/src/device.js`. |
 | Cloud ID | `localStorage`, per device | Not secret. Looked up or pasted once per device. |
-| Site, template, default level, fields of each level, queries `{ id, jql, level, note }` | Plugin configuration (shared) | Changed only in settings or by a line command. Saving it reloads the plugin on every device, so nothing that changes often goes here. |
+| Site, template, default level, fields of each level, queries `{ id, jql, level, note, form }` | Plugin configuration (shared) | Changed only in settings or by a line command. Saving it reloads the plugin on every device, so nothing that changes often goes here. |
 | Stamp per ticket (hash, part hashes, level, field-list ID) | Text property `Jira hash` on the ticket record | Written last, after every part write succeeded, so a failed write is retried. |
 | Round start time, watermarks, link index | Hidden "Jira data" collection | Shared through Thymer and written often. The pattern of `../thymer-todo/src/thymer.js:139-142`. Records take no meta, so values live as line meta on reserved lines (`thymer.js:8`). |
 | Ticket data: one record per Jira ID (site and key), with its properties and body parts | Hidden "Jira tickets" collection (see "Ticket store") | The one source of ticket data. Notes show it through embeds. |
-| Query results | A marked region at the end of the note of the query (see "Result notes") | What the user sees: one link line per ticket, with an embed below it. |
+| Query results | A marked region at the end of the note of the query (see "Result notes") | What the user sees: one link line per ticket with an embed below it, or one table with a row per ticket. |
 
 ### Refresh cycle
 
@@ -370,12 +374,38 @@ a page that holds Jira data, and the command "Jira: Refresh now". `plugin.js`
 checks the active page on `onLoad` and on those events using
 `ui.getActivePanel()` and `panel.getActiveRecord()`. A page holds Jira data if
 the link index lists it, or if it is the result note of a query. `refresh.blockedBy`
-then decides (a round starts when it returns `null`): `hasToken` is true, no round is running, no auth halt or
-`siteMismatch` is set, `now >= (localCooldownUntil ?? 0)`, and the shared round
+then decides (a round starts when it returns `null`): `hasToken` is true, no auth halt or `siteMismatch` is set,
+`now >= (localCooldownUntil ?? 0)`, a site is saved (`hasSite`: Test connection stores a token before Save stores the site, and a round must not write links to an empty host), no round is running, and the shared round
 start time is 10 minutes old or more (manual `"Jira: Refresh now"` skips only
 the age check). `refresh.blockedBy` names the gate that stopped a round. A
 manual run shows that gate on the status bar and opens a store that failed to
 open at load. A round shows "refreshing…" while it runs (e2d).
+
+A save whose configuration equals the stored one (both read by `readConfig`) is
+not saved: it reloads no device and sets no mark, and with the same token it
+cancels no round (u478).
+Instead, `saveSettings` does on this device what a load does: it lifts
+`authHalt`, shows the idle status and calls `checkPage`.
+
+A save of a changed configuration runs a manual round in the next instance on the same device (0oqw) when
+a query is new or changed, when site, template, level or fields differ from the
+stored config, or when a round ran as the save
+started, since the save cancels it. Right before `saveConfiguration`, `saveSettings` sets
+`globalThis[Symbol.for("davdittrich.jira.fill")]` to the plugin guid, since a
+plugin reload keeps the globals of the window. It deletes the mark when the
+save fails or throws. `openOnce` takes the mark, unless a save runs in this
+instance. Like "Jira: Refresh now", that round also passes a pause that another
+device shared after a 429.
+
+A Settings panel that stays open after a save belongs to the unloaded instance,
+with its own store, queue of note writes and session (ikam). So `onLoad` sets
+`globalThis[Symbol.for("davdittrich.jira.save." + guid)]` to a function that
+calls this instance's `saveSettings`, `onUnload` deletes it only when it is still
+its own, and the panel's Save calls it (or its own instance when there is none).
+While a save runs, no round starts, a running round is cancelled and a second
+save is refused. Accepted limits: a call already inside an instance when it is
+unloaded stays there, and a reload that another device caused during the first
+round ends that round.
 
 1.  **Lock.** Write `jira.round = now` to the hidden collection. No round runs
     when that write fails. Keep the previous value for step 10. A long round
@@ -387,11 +417,13 @@ open at load. A round shows "refreshing…" while it runs (e2d).
     watermark, and clear the in-memory issue cache on a change of `template` or
     `site`. Before any watermarked query, call `jira.me()` once per session for
     `me.timeZone` (fallback `"UTC"`).
-3.  **Membership.** A query with a blank JQL or no note is skipped. A level of
+3.  **Membership.** A query with a blank JQL or no note is skipped. A query
+    whose note is gone is reported and skipped before its first request; its
+    watermark stays, so a restored note gets what changed meanwhile. A level of
     `default` resolves to the configuration level read at the start of the
-    round. Per query, `search(withUpdatedFilter(jql, epoch), ["key"])` returns
-    its keys, with `formatJqlTime(0, me.timeZone)` as the epoch bound
-    (Amendment 2). At most 500 keys count, and a longer query is reported. Each
+    round. Per query, `search(withUpdatedFilter(jql, epoch), ["key", "updated"])`
+    returns its keys and their `updated`, with `formatJqlTime(0, me.timeZone)`
+    as the epoch bound (Amendment 2). At most 500 keys count, and a longer query is reported. Each
     ticket then gets a level: the highest among the queries that name it and
     the pins of its live link lines (see "Levels" and "Links"). A ticket whose
     link lines are all marked ` (not found)` adds no pin (kvl7.28). When a
@@ -399,14 +431,16 @@ open at load. A round shows "refreshing…" while it runs (e2d).
 4.  **Batch.** Per query, in order:
     *   `search(withUpdatedFilter(jql, since, "ORDER BY updated ASC"), fieldsFor(level, template, fields))`
         with `since` = `formatJqlTime(watermark - 2 min)`, or the epoch when the
-        watermark is unset. At most 500 issues come back, oldest first. A larger
+        watermark is unset. When the lines of the query are behind (step 8),
+        `since` comes from that older time. At most 500 issues come back, oldest first. A larger
         query syncs its oldest 500 first and the rest in later rounds, and the
         status bar warns while it is cut.
     *   `issue.plan` compares each issue with the stored stamp of its key and
         returns `create`, `update` or `skip`, with the body parts to redo. Only
         `create` and `update` render Markdown (`issue.toMarkdown`,
-        `issue.formatComments`), and only for a part whose hash moved. Each goes
-        to `tickets.upsert(issue, owned, rendered)`.
+        `issue.formatComments`), and only for a part whose hash moved or that
+        left the level: the part is emptied. Each goes to
+        `tickets.upsert(issue, owned, rendered)`.
     *   An issue whose key a higher level owns is collected for step 5.
     *   The watermark of the query is saved right after its own writes (step 8),
         so a rate limit later in the round keeps the work.
@@ -414,17 +448,27 @@ open at load. A round shows "refreshing…" while it runs (e2d).
     `key in (...)` at their level, in chunks of 256, and upserted through
     `upsertKeys`. They are tickets that a higher level owned, tickets with no
     record, and tickets whose stored row is stale (`issue.stale`). A refused
-    chunk is recorded, and the next chunk goes on. A watermark that step 4 held
+    chunk is recorded, the tickets of it that came before the refusal are
+    upserted, and the next chunk goes on. A watermark that step 4 held
     back is saved after these writes.
+    *   A record follows the key that its line names. Jira answers a moved key
+        with the issue under its new key. Such an issue is not stored. When a
+        completed chunk returned one, each key that the chunk omits is asked
+        alone at the level, and the answer is stored under the asked key. The
+        title shows the new key. No line changes its key or its URL.
 6.  **Result regions.** Per query, `results.write(note, entries)` makes the
     region of the note hold exactly the membership (see "Result notes"). A
-    title comes from an issue fetched in this round, else from the session
-    cache. A key with neither keeps the title of its line. When it has no line,
+    title comes from an issue fetched in this round, else from a cached issue
+    whose `updated` equals the membership value. A key with neither keeps the
+    title of its line. When it has no line,
     `upsertKeys` fetches it first, so a new line shows its full title.
     A truncated
     membership keeps the lines that the note already has and deletes none. A
-    note that is gone is reported, and the round goes on.
-7.  **Links.** Link entries marked ` (not found)` stay out. The remaining keys
+    query of form `table` with tickets writes one table instead (see "Result tables"). A
+    note that is gone meanwhile is reported, and the round goes on. After a successful
+    write, a query whose lines were behind loses its mark (step 8).
+7.  **Links.** Link entries marked ` (not found)` stay out, and so do entries
+    of another site than the configured one (see "Site"). The remaining keys
     are deduplicated, and keys that this round fetched are dropped. The rest go
     in `key in (<keys>)` chunks of 500 (P0.9), each at the level of its key.
     That level is the highest of the stored row and the pins, and minimal when
@@ -433,37 +477,62 @@ open at load. A round shows "refreshing…" while it runs (e2d).
     without the filter. A stored ticket that no query, pin or link names is
     asked the same way at its stamp level, with the filter, so it stays
     current. Fetched stored tickets go through the same upsert as step 4.
-    *   A completed unfiltered chunk asks each key it omits with a bare
-        `key = <key>`. A reply (a moved issue answers under its new key) updates
-        the old link. No reply, or a `400`, marks it ` (not found)`.
+    *   A chunk with the filter leaves out a key whose `updated` from step 3
+        is more than one minute below the bound of the filter, since the
+        request would not return it (8z2w). A key without a readable
+        `updated` is asked.
+    *   A completed unfiltered chunk of link keys asks each key it omits with a
+        bare `key = <key>` at the level of its key. A chunk of stored keys
+        does so only when its reply holds an issue whose key was not asked. A
+        reply (a moved issue answers under its new key) updates the old link
+        and the record under the old key. No reply, or a `400`, marks a link
+        ` (not found)`.
+    *   When a filtered chunk returns an issue whose key was not asked and whose
+        `updated` is newer than `wm.links`, the keys that the reply omitted run
+        once more without the filter, as in the bullet above. That run has no
+        filter, so it cannot repeat. Limit: when the old and the new key stand
+        in one chunk, the reply does not show the move, and the daily pass
+        updates the old key.
     *   On HTTP `400`, bisect the chunk to isolate the bad keys. Verify each
         single-key leaf with a bare `key = <key>` that asks for the field `key`
         and has no `updated >=` filter. If that also fails with `400`, call
         `lines.rewrite(...)` to append ` (not found)` to `entry.title` (when it
         is not there yet) on the line and in the link index. Otherwise abort the
         bisection and surface `bad-request`.
-    *   Then `lines.rewrite(...)` runs against the merged map of fetched issues
-        for all matching index entries.
+    *   Then `lines.rewrite(...)` runs against the map of issues this round
+        fetched, by asked key, for all matching index entries.
 8.  **Save watermarks.** Store each watermark as epoch ms: the largest
-    `parseJiraTime(updated)` of its query, never below the one read at the start
-    of the round (thymer-jira-22s.7), and kept just below the oldest ticket
+    `parseJiraTime(updated)` of its query, never below the start of its batch
+    (thymer-jira-22s.7), and kept just below the oldest ticket
     whose write failed. A query that returns 0 issues stores nothing, since
     `now` is the clock of this device and may run ahead of Jira. A batch cut at
     500 issues advances only when its newest `updated` is past the stored
     watermark (unset counts as past). Otherwise 500 or more issues share one
     overlap window, the watermark stays and the warning says to narrow the JQL.
+    The watermark is saved before the lines of a list are written. So it carries
+    a mark, `jira.behind.<id>`: the time its batch started from, 0 for the
+    beginning. Step 6 removes the mark. When the round stops before that, the
+    next batch starts from that time again and brings the titles that the lines
+    miss. A batch cut at 500 issues sets no mark, or a long query would never
+    get past it. A line can then keep an old title until its ticket changes. A
+    table needs no mark, because its signature differs.
+    Both the query and the links watermark stop at `t0`, the start of the round,
+    so a change after it lies above the next window (uxb9). The 2-minute overlap
+    covers a device clock ahead by less than that; the cost is that a ticket
+    changed during a round is asked once more in the next one.
     `wm.links` moves forward only, to the largest `updated` of the link keys and
-    stored tickets in the merged map. It stays when a bisection aborted or a
+    stored tickets in that map. It stays when a bisection aborted or a
     link write stayed unconfirmed.
 9.  **Daily pass.** When `jira.reconciled` is unset, the first round sets it to
     its start and does nothing more here. Once a day, when `jira.reconciled` is
     24 hours old, the round has three tasks. The `reconcile` flag marks that
     round.
-    *   It rechecks only the links that are marked ` (not found)`, with
-        `fieldsFor("minimal", ...)` and the bisection of step 7. A leaf that is
-        still missing keeps its mark. For any key that returns, `lines.rewrite`
-        restores the rendered title on the line and in the index. A link that
-        step 7 marked in the same round is not asked again.
+    *   It rechecks only the links of the configured site that are marked
+        ` (not found)`, with `fieldsFor("minimal", ...)` and the bisection of
+        step 7. A leaf that is still missing keeps its mark. For any key that
+        returns, `lines.rewrite` restores the rendered title on the line and in
+        the index. A link that step 7 marked in the same round is not asked
+        again.
     *   It writes `jira.reconciled = now`. A failed link rewrite is retried the
         next day.
     *   It runs the orphan pass (see "Orphan pass"), unless a link bisection
@@ -472,7 +541,12 @@ open at load. A round shows "refreshing…" while it runs (e2d).
     No query is swept: a ticket that left a query leaves its note at step 6.
 10. **Errors.** On error, leave any unwritten watermark unchanged. A `400`,
     `403` or `404` for one query is isolated: record it for the status bar, keep
-    that watermark, and continue with the other queries and the links. Every
+    that watermark, and continue with the other queries and the links. A
+    message about one query names it as `query "JQL"` (line breaks folded to
+    spaces, cut to 40 characters with an ellipsis), never by its id: also an
+    error of Jira or of a note write, at the end as `(query "JQL")`. An error
+    of a by-key chunk that several queries share names none. A round with more
+    than one error shows the last and `(and N more)`. Every
     write of `jira.round` below happens only while the stored value is still
     this round's, so another device's lock stays.
     *   `auth` (`401`): restore the previous `jira.round` of step 1 and return
@@ -481,7 +555,7 @@ open at load. A round shows "refreshing…" while it runs (e2d).
         a local in-memory cooldown of 60 s (`localCooldownUntil`).
     *   `rate` or `server`: write a shared `jira.round` cooldown between 60 s and
         600 s that honours `Retry-After`.
-    *   `cancelled` (Clear token or unload): stop before the next write, restore
+    *   `cancelled` (Clear token, a configuration save or unload): stop before the next write, restore
         the previous `jira.round`, set no cooldown and leave the status line
         unchanged.
 
@@ -516,6 +590,16 @@ open at load. A round shows "refreshing…" while it runs (e2d).
     `replaceSegments` call (suppressing Paste's own `setSegments` write from
     re-triggering Paste or setting `recentlyEdited`), and add `(line, key)` to
     the link index (see "Links").
+4.  Thymer pastes a copied link as broken Markdown: `[title](` ends a `text`
+    segment, and the next segment is a `link` whose text is the URL, `)` and what
+    followed. `issue.copiedLinks` turns the pair into one `link` segment when the
+    URL is an issue of the site and the title holds its key as a bare key. The
+    text after the `)` stays. The link then converts as above. A copied link
+    whose key Jira did not answer stays as it is. Known limits:
+    - A title with a lone bracket is not repaired.
+    - A title that Thymer parses into more than one segment is not repaired.
+    - A title from a template without the key is not repaired.
+    - A title written by hand that holds its own key gets the template title.
 
 ### Links (D1: `linkobj` in the line)
 
@@ -543,7 +627,8 @@ open at load. A round shows "refreshing…" while it runs (e2d).
     `ev.trashed === false` (the lines of `record.getLineItems(false)` that carry
     the record, outside
     the plugin's own region) outside the hidden collections of the plugin
-    (clearing `wm.links` when either re-indexes entries), and rebuilds both the
+    (clearing `wm.links` when either re-indexes entries; an undeleted line is not
+    readable when its event fires, so the store polls for it for 3 s), and rebuilds both the
     link index and the Jira-ID-to-record map on `'reload'` (`thymer-types.d.ts:964-970`)
     and when a lower-guid `"Jira data"` collection appears (`collection.created` or `collection.updated`). `state` (`jira.round`,
     watermarks, `jira.reconciled`) is read live from the `"state"` record in
@@ -553,11 +638,23 @@ open at load. A round shows "refreshing…" while it runs (e2d).
     is never below the pin (see "Levels"). The pins of detached entries count
     too. A pin ends with its line: a deleted line removes its entry, or the pin
     of a detached entry.
+*   **Moved links (0ya8).** Enter and Backspace can move a link to another
+    line. On an `isLocal` `lineitem.updated`, `store.js` indexes a `linkobj` of
+    the configured `site` on an untracked line when an entry that is not `off`
+    has the same key and title. It takes the entry dropped in the last 1.5 s
+    first, then a live one, and keeps its pin. A link the user titled by hand
+    and a link in a plugin region stay out. Refresh reads the index again
+    before it rewrites links. Known limits: joining a pinned link onto a line
+    that has the same key loses the pin. The pin of an `off` entry ends when
+    its line splits.
 *   **Site (kvl7.29).** Each entry records the host that its link points at. A
     pin counts only when that host is the configured site. An entry without a
     host, made before this rule, counts on every site. A local edit that points
-    a tracked link at another host moves its pin off the configured site, and an
-    edit back restores it.
+    a tracked link at another host moves its entry and pin off the configured
+    site, and an edit back restores them. A round and the daily recheck ask no
+    key of an entry of another site. Known limit: a link without a pin that the
+    user pointed at the new site before this rule keeps the old site until the
+    line is edited or pasted again.
 *   **Marked links (kvl7.28).** A key whose link lines are all marked
     ` (not found)` adds no pin to a round. The daily pass rechecks it, and a
     round does not fetch it by key. The pin stays.
@@ -614,9 +711,15 @@ open at load. A round shows "refreshing…" while it runs (e2d).
     the hash of the description, the hash of the comments, the level and the ID
     of the field list at that level. An empty slot stands for a body part that
     the level does not own. A ticket is skipped when the full hash is equal and
-    its row is not stale. A part is redone when its own hash differs, so a
-    change of status alone writes no body part. The stamp is written last,
-    after every write of a part succeeded.
+    its row is not stale. The plugin redoes a part whose own hash differs or
+    that left the level: the part is emptied. So a change of status alone writes
+    no body part. The stamp is written last, after every write of a part
+    succeeded.
+*   **Converter version.** `issue.js` holds one converter version. It is part of
+    the field-list ID, so a new version makes every stored row stale once. It is
+    part of a part hash only when that part holds a table, an expand, a nested
+    expand, a task item or an emoji without `attrs.text`, so other bodies are
+    not rewritten. The version is 3.
 
 ### Levels
 
@@ -633,11 +736,11 @@ open at load. A round shows "refreshing…" while it runs (e2d).
 *   **Level of a ticket in a round.** A ticket takes the highest level of the
     queries that name it and of the pins of its link lines. A ticket that no
     query and no pin names keeps the level of its stored stamp. When a
-    membership fails, a ticket never falls below the level its stored stamp
-    proves.
+    membership fails or is cut at 500 keys, a ticket never falls below the level
+    its stored stamp proves.
 *   **Stale rows.** A stored row is stale when it has no level (an old format),
     when it holds a lower level than the one asked for, or when the field-list
-    ID of its own level differs from the list now. A stale row is fetched again
+    ID of its own level differs from the list or the converter version now. A stale row is fetched again
     without the `updated` filter. The stale rule never counts a higher stored
     level as stale.
 
@@ -657,7 +760,8 @@ open at load. A round shows "refreshing…" while it runs (e2d).
     keys that the query returned, in query order. A missing key is created after
     its predecessor. A line whose title changed gets its segments through
     `replaceSegments`, which refuses when the user edited the line meanwhile. A
-    misplaced line moves. A line whose key left the query, and a duplicate, go
+    misplaced line moves, and only the lines outside one longest run that is
+    already in query order. A line whose key left the query, and a duplicate, go
     with their children. A delete acts on a fresh read, so a line that the user
     moved out of the region stays. A refused delete throws.
 *   **Truncation rule.** A query returns at most 500 keys per round. Beyond that
@@ -665,8 +769,80 @@ open at load. A round shows "refreshing…" while it runs (e2d).
     returned keys, and the round deletes none.
 *   **Removal.** A query that the user removes, replaces or moves to another
     note gets its old region emptied before the configuration is saved. After
-    the save no round writes that note again. If the save fails, the old query
+    the save no round writes that note again: a save cancels the running round
+    of this device, and the writes of one note run one after the other in
+    `store.js`. Known limit: a round of another device that is in the middle of
+    one insert when the configuration arrives there can leave its results in the
+    note. If the save fails, the old query
     stays. The next round fills its note again with titles (kvl7.42).
+
+### Result tables (kvl7.25)
+
+A query of form `table` shows its tickets as one native table in the same region.
+
+*   **Shape.** The table is a child of the first marker line, and the only table
+    of the plugin in the region. A table of the user can stand there too. Its first row
+    is the header. Then comes one row per ticket, in query order. The first column
+    links to the ticket. The others are the fields of the query's level, without
+    `description` and `comment`. `resultTable` in `issue.js` writes the GFM text
+    with the cell rule of Jira tables (see "Rich text"), and
+    `insertFromMarkdown` makes the table.
+*   **Why the whole table is replaced.** No SDK call adds a row
+    (`createLineItem` returns null for `table-row`), so a change inserts a new
+    table and deletes the old one. An edit in a cell is lost, and the line GUIDs
+    change.
+*   **Signature.** The table line holds `jira.tablekeys` (the keys of the rows) and
+    `jira.table` (the signature) as meta properties. The signature is a hash
+    of the columns (ID and name), the ordered pairs of key and `updated`, the
+    site and the converter version. When it is equal, exactly one table of the
+    plugin stands in the region and no result line stands there, the round
+    writes, fetches and renders nothing for the table. So a renamed status or
+    person shows only when Jira changes `updated`.
+*   **Write order.** The new table goes in. A fresh read finds it: the one
+    untagged table under the marker that the note did not hold before. It gets
+    its signature and keys in one write. Then the plugin's older tables and the
+    result lines go through `deleteSubtrees`. A failed insert or a refused tag
+    removes the new table and keeps the old one. The old signature differs from
+    the wanted one, so the next round writes again. When no new table or more
+    than one is found, the write stops and deletes nothing. A stop during the
+    deletes leaves two tables of the plugin, and the next round repairs that.
+*   **Ownership.** A table is the plugin's only when it is a child of a results
+    marker and holds `jira.table` itself. Every other table is the user's and
+    stays, also one that the user adds under the marker. Two devices that write
+    before they see each other make one marker each. The next write then deletes
+    the plugin's tables under every marker and keeps the marker lines.
+*   **Known limit.** A stop of the app between the insert and the tag (4 to
+    133 ms in a live probe) leaves one extra table without a tag. It counts as
+    the user's, and the user can delete it. A duplicate is better than the loss of
+    a user's table. A table that the user makes or pastes under the marker in
+    that window can be taken for the new one.
+*   **One form.** `writeTable` deletes the result lines of a list. `write`
+    deletes the plugin's tables. A query without tickets goes through
+    `write(note, [])`.
+*   **Data.** A ticket of the rows whose issue (fetched in this round, or cached
+    and current) lacks a column field is fetched by key through `upsertKeys`, at
+    the highest of its own level and the query's. A field that is still missing
+    is an empty cell. A ticket that Jira did not return leaves the table as it is,
+    with a report. When Jira refused the fetch, the report is that refusal alone.
+    A ticket that Jira omitted or refused earlier in the round is not asked again.
+*   **Size.** The importer silently drops rows past 200, so a table shows at most
+    199 tickets, and the status bar names how many are not shown ("at least" that
+    many when the membership itself was cut). Every membership key and every key
+    that `results.read` returns still goes to the orphan pass as a region key. A
+    query without tickets names none.
+*   **Created events.** A table write raises one local `lineitem.created` event
+    per line, after the insert promise resolves. `lines.isOwnWrite(event)` names
+    them for five seconds after the insert: a table, row or column line, or a
+    line whose parent GUID holds a hyphen, which is a cell. `plugin.js` drops
+    them, so no cell is checked as a paste and the Embed command keeps the last
+    line of the user. Cell links are below the marker, so they enter no index.
+    `isOwnWrite` also names the created event of a result line or of the results
+    marker: its record and `afterGuid` match a place the store noted right before
+    the create, within five seconds, and only once. `plugin.js` also drops an
+    updated event that `isSelfWrite` names, so a title rewrite counts neither.
+    Thymer sends one updated event with segments right after each created one, and
+    it names only the line, so `isSelfWrite` names every line that `isOwnWrite`
+    named in the last five seconds (ltg9).
 
 ### Embeds (kvl7.10, kvl7.13)
 
@@ -682,8 +858,8 @@ open at load. A round shows "refreshing…" while it runs (e2d).
     rule: false at minimal only. A target that resolves to minimal passes
     `recordGuid: null` for every entry, and `embeds.ensure(line, null)` deletes
     the ticket embeds of the line, keeps every other child and creates
-    nothing. `results.write` calls it only for a kept line whose region snapshot
-    shows a ticket embed, so a new line or one without an embed costs no read. An entry with
+    nothing. `results.write` passes its own read of the note, so an embed write
+    costs no further read. An entry with
     no `recordGuid` (`undefined`) leaves the children alone. The hidden ticket
     record is still written and refreshed at minimal: link titles and the link
     index need it. `embedTicket` and `!jira` write no embed, and give no "embeds are
@@ -736,20 +912,38 @@ with "!".
 *   **Embed ticket….** A list of the known tickets opens where the user edited
     last in the active note. When the note shows exactly one ticket, that
     ticket comes first. An empty line is filled, and any other line gets a
-    sibling below it. A pick runs `embedTicket`, which checks every gate before
-    any write: an issue key, a configured site and an eligible line. A ticket
-    with no record, or with no issue in the session cache, is fetched once at
-    the default level through `upsertNow`, and only when no round runs and the
-    gates are open. An unchanged issue costs no write. Then the plugin writes
+    sibling below it. A line to fill that changed since the list opened, or since
+    the Enter of `!jira`, stays, with the status line "Jira: the line changed
+    meanwhile; run the command again." A pick runs `embedTicket`, which checks
+    every gate before any write: an issue key, a configured site and an eligible line. The ticket
+    is fetched once through `upsertNow`, at the highest of the pinned or default
+    level and the stored level, when no other request runs and the gates are open; "Jira: fetching KEY…" shows
+    while Jira answers. An unchanged issue costs no write. When
+    the fetch cannot run or fails, the command uses the record and the cached
+    issue, if both exist and the level is not stale. Else it stops with one
+    status line that gives the reason: "Jira: busy with another request — run the
+    command again in a moment.", the line of the closed gate as a manual Refresh
+    now shows it, "Jira: KEY was not found — check the key and that your token may
+    see it." (no issue, 400 or 404; a key that nothing is stored for leaves the
+    icon as it was), "Jira: KEY could not be stored." with the
+    write error, or the text of the Jira error. An auth failure halts and stops. Then the plugin writes
     the link with `resultSegments`. The title is always `linkTitle` of the
-    cached issue; the command never writes a made-up title. After a reload, an
-    embed of a known record costs one Jira request. The plugin adds the link to the link index and adds
-    its embed. The SDK gives a dropdown no read of its search text, so a ticket
+    cached issue; the command never writes a made-up title. An embed costs one
+    Jira request. The fetch takes no round lock, so it stops no round of another
+    device, and a rate limit that it meets pauses this device only. Known limit:
+    another device can trash a record that was an orphan in two passes while Embed
+    updates it. The next Embed makes the record again. The plugin adds the link to the link index and adds
+    its embed. Once the link is indexed, "Jira: KEY embedded." shows, or, after a
+    fetch that could not run or failed, "Jira: KEY embedded from stored data —
+    REASON"; a message of the embed steps replaces it. A link that cannot be indexed gives "Jira: the
+    link was written but will not update — delete the line and try again.", and
+    Paste says "Jira: N link(s) were written but will not update — delete them and
+    paste again." The SDK gives a dropdown no read of its search text, so a ticket
     that is not stored yet goes in through `!jira`.
 *   **Peek ticket.** The command opens the record of the ticket of the active
     note in a split panel beside the note. The note stays in its own panel. The
     ticket is the one distinct key among the link-index entries of the note and
-    its result lines. Zero or several keys, a missing record or a missing panel
+    the keys of its results (lines or table). Zero or several keys, a missing record or a missing panel
     give one status line and open nothing.
 *   **Line-command protocol** (the package `thymer-line-commands`). A line whose
     whole text is `!name args`, ended with Enter, runs the command `name`.
@@ -790,40 +984,42 @@ with "!".
     that level (see "Links"), and a stored row of a lower level is fetched again
     at it. The line becomes the link line, as in Embed ticket…. The word may be
     any non-empty prefix of a name (`m`, `e`, `c`, `ext`); `levelFromWord` in
-    `src/issue.js` owns the match and the full name goes on. Any other shape
+    `src/issue.js` owns the match and the full name goes on. The key is put in
+    capitals first, so `abc-1` embeds `ABC-1`. Any other shape
     gives one status line and writes nothing.
 *   **`!jira-jql [level] <JQL>`.** The first word is the level only when it is a
     query level or a prefix of one (`d`, `m`, `e`, `c`), so a JQL that ends in a
     level word keeps it. A JQL whose first word is such a prefix reads as a
     level; real JQL has an operator after its first word. The line becomes
     one `code` segment `jira-jql <args>`, so the command never fires again and
-    Paste never converts it. The query is saved as the target of that note: one
+    Paste never converts it. A line
+    that changed after Enter stays, and no query is saved. The query is saved as the target of that note: one
     query per note. A repeat replaces the query and keeps its `id`, and another
-    note adds a query. The save reloads every device. A round then starts from
-    the page check when the last round is old enough, or on "Jira: Refresh now".
+    note adds a query. The save reloads every device. The device that saved
+    runs a round at once; the others follow the page check. A repeat that
+    changes nothing is not saved and reloads no device.
     When the save fails, the line gets the typed command back, unless it was
     edited meanwhile. A line of a plugin record or region is refused. A missing
     JQL gives one status line and no save.
-*   **`!jira-table` (parked, not shipped).** The command would list a query as a
-    native table. A probe shows that no plugin route writes a native table (row
-    "kvl7 native table write from a plugin", fail). `createLineItem` refuses every
-    table line type. `insertFromMarkdown`, `insertFromPlainText` and
-    `insertFromHTML` write only text lines or a code block. The command waits
-    for SDK support (thymerapp/thymer-plugin-sdk#7, draft in
-    `docs/upstream/thymer-table-api.md`). There is no pipe-text or ASCII-box
-    fallback. A query has no form field; the command adds one when it ships.
+*   **`!jira-table [level] <JQL>`.** The same steps and the same parser as
+    `!jira-jql`. The code segment is `jira-table <args>`, and the query is saved
+    with form `table` (see "Result tables"). A change of the form alone clears the
+    region too. `insertFromMarkdown` writes a native table since Thymer 0.0.24
+    (probe row "pzyi native table through `insertFromMarkdown`"). There is no
+    pipe-text or ASCII-box fallback.
 
 ### Rich text (D2: own ADF-to-Markdown converter)
 
 Jira returns descriptions and comments as Atlassian Document Format (ADF), a
-JSON tree. `issue.js` exports one more pure function, `toMarkdown(adf)`, and
+JSON tree. `issue.js` exports one more pure function, `toMarkdown(adf, tables = true)`, and
 `store.js` writes the result with `insertFromMarkdown`
 (`thymer-types.d.ts:3494`).
 
 *   **Convert only what changed.** One record hash covers every owned value,
     the raw ADF JSON included, and one hash for each body part. An unchanged
     ticket is never converted and never written. A changed ticket converts and
-    rewrites only the body parts whose hash moved.
+    rewrites only the body parts whose hash moved or that left the level: the
+    part is emptied.
 *   **One walk.** A single recursive pass converts the tree with no dependency
     and no intermediate tree.
 *   **Node table.** One lookup table owns the mapping:
@@ -834,12 +1030,28 @@ JSON tree. `issue.js` exports one more pure function, `toMarkdown(adf)`, and
     | `bulletList`, `orderedList`, `listItem` | `-`, `1.`, nested by two spaces per level (thymer-jira-kvt; the importer's width) |
     | `codeBlock`, `blockquote` | fenced block with the language, `>`; code inside a quote is not quoted, and a list item that opens with code gets a zero-width first line (the importer reads no other form) |
     | `text` with marks `strong`, `em`, `code`, `strike`, `link` | one style per run of neighbouring text, since a Thymer segment holds one: backticks, else `[text](href)`, else `**`, else `_` (Thymer reads `_` mid-word and next to `**`); strike shows as plain text |
-    | `mention`, `emoji`, `status` | their `attrs.text` |
+    | `mention`, `emoji`, `status` | their `attrs.text`; an `emoji` without it, its `attrs.shortName` |
+    | `expand`, `nestedExpand` | the title in bold as a paragraph, when there is one, then the children |
+    | `taskItem` | `☑` (state `DONE`) or `☐` and a space before the children; never `[ ]`, which would make a Thymer task |
     | `date` | UTC `YYYY-MM-DD` from `attrs.timestamp` (epoch ms) |
     | `inlineCard`, `blockCard` | `[url](url)` |
-    | `table`, `media`, `mediaGroup`, `mediaSingle` | `[table: see Jira]`, `[attachment: see Jira]` (once per `mediaSingle`) |
+    | `table` | a GFM table, see "Tables"; `[table: see Jira]` in a field value |
+    | `media`, `mediaGroup`, `mediaSingle` | `[attachment: see Jira]` (once per `mediaSingle`) |
     | any other node | its text children, or `[see Jira]` if it has none |
 
+*   **Tables.** `insertFromMarkdown` writes a GFM table as a native table. The
+    first row is the header, because Thymer always shades row one. `colspan`
+    adds empty cells after the cell. `rowspan` adds an empty cell at that column
+    in each row that it covers. A short row gets empty cells at its end. The
+    Jira row-number column is not shown. A field value is one line, so a table
+    there stays a pointer.
+*   **Cells.** A cell is one line: the inline text of each of its text blocks,
+    in order, joined with " / ". A line break becomes " / " too. Lists, code
+    blocks and paragraphs lose their block syntax. An empty heading, an empty code
+    block and a rule give no text. Any other node without text keeps its pointer. The cell gets the line-start escapes of block text, so a cell
+    of dashes is no delimiter row. A pipe in inline code is written `\|`, and
+    the backslashes before it are doubled; the importer halves them again. A
+    pipe in a link target is `%7C`.
 *   **Escaping.** Text is escaped for Markdown once, in the `text` handler
     (skipping escaping for `text` nodes with a `code` mark and inside
     `codeBlock`s). A trailing `!` is escaped too, so a following link never
@@ -853,6 +1065,11 @@ JSON tree. `issue.js` exports one more pure function, `toMarkdown(adf)`, and
     ` ``` ` and `… [truncated, see Jira]`) stays within 10,000 characters.
     When an open fence's opener and close do not both fit, the cut falls
     before that block and no close is added.
+    A cut never leaves a partial table row. It goes back to the last full row,
+    and before the table when no data row fits. This rule does not apply inside
+    an open code fence. A blank line separates a table from the note.
+*   **Row cap.** The importer keeps 200 rows of a table, the header included. A
+    longer table gets 200 rows, a blank line and `… [truncated, see Jira]`.
 *   **Tests.** Fixtures recorded in probe P0.7 (real issues with tables,
     mentions, code and media). Each row of the node table has one test. An
     unknown node type has one test.
@@ -868,8 +1085,13 @@ page without an `issues` array or with an issue without a key, or a
 `cloud-id` (`tenant_info` lookup failed, or a cloud ID of `.` or `..`). `plugin.js` shows the class as one status bar
 message (`addStatusBarItem`, `thymer-types.d.ts:4435`) with the action that
 fixes it. The message shows in the label for 8 seconds, then only the icon stays; the tooltip keeps the full text. `authHalt` is per-device in-memory state: an `auth` failure halts all
-refreshes until a new token is saved or passes `Test connection`. No error path
-writes to a record or a link.
+refreshes until a new token, site or cloud ID is stored, the token passes
+`Test connection` again, or a Save leaves the configuration unchanged. The session remembers the auth it last used, and
+`sessionAuth` compares it at each read for a call or a gate: a change resets the
+halt, the time zone, the cached issues and the not-found keys, also when the
+Settings panel of an old instance stored it. Accepted limit: the same token that
+passes again after a single 401, tested in a panel of an old instance, stays
+blocked until the next reload or a Save that changes nothing. No error path writes to a record or a link.
 
 ### Security
 
@@ -898,7 +1120,7 @@ writes to a record or a link.
 | Moved Jira issue key (`OLD-1` → `NEW-2`) | Batched `key in (...)` returns only `NEW-2` | The daily pass asks `key = OLD-1` alone and updates the link from the reply. A query that returns `NEW-2` lists it, and the record of `OLD-1` goes in the orphan pass when nothing names it |
 | Thymer changes the embed line (`props.itemref` is not in the SDK types) | Result lines show no embed | The startup self-check turns embeds off for the session, and notes show links only |
 | The orphan pass trashes a record that a note still needs | An embed shows nothing | Two daily passes in a row, a cap of 10 per pass, and the round lock, a settled index and a back-reference veto before each trash. An untrash puts the record back |
-| A plugin cannot write a native table | `!jira-table` cannot ship | The command is parked until the SDK allows it (thymerapp/thymer-plugin-sdk#7) |
+| A plugin cannot add a single row to a native table | `!jira-table` cannot insert one ticket in place | Insert a new table, then delete the old one (probe row "pzyi native table through `insertFromMarkdown`") |
 
 ## Alternatives Considered
 
@@ -1124,8 +1346,8 @@ writes to a record or a link.
 *   **Pros**: it shows a table of tickets today.
 *   **Cons**: it is plain text lines or a code block. There is no grid and no
     cell to update (row "kvl7 native table write from a plugin").
-*   **Reason for Rejection**: the owner parked `!jira-table` until the SDK lets
-    a plugin write a native table (thymerapp/thymer-plugin-sdk#7).
+*   **Reason for Rejection**: a plugin can write a native table since Thymer
+    0.0.24 (row "pzyi native table through `insertFromMarkdown`").
 
 ## Detailed Implementation Plan
 
@@ -1218,7 +1440,8 @@ build and returns to this design.
     | kvl7.28 | A pinned key whose link lines are all marked not found is not fetched every round | `refresh.test.js` |
     | kvl7.29 | Each index entry records the site of its link, and a pin counts only on the configured site | `store.test.js` |
     | kvl7.30 | A stored query without an ID gets the same ID on every read | `plugin.test.js`, `settings.test.js` |
-    | kvl7.23 | `!jira-table` is parked, because a plugin cannot write a native table | `docs/probe-results.md` (probe row) |
+    | kvl7.23 | The probe that a plugin could not write a native table then; row "pzyi" supersedes it | `docs/probe-results.md` (probe row) |
+    | kvl7.25 | The line command `!jira-table`, the form of a query and the table writer | `issue.test.js`, `store.test.js`, `refresh.test.js`, `plugin.test.js`, `settings.test.js` |
 
 ### Target Files to Create/Modify
 
@@ -1303,9 +1526,9 @@ build and returns to this design.
 *   **Proposed Changes**: `ver: 1`, name, icon, description, and
     `custom: { site: "", template: "%key% %summary% (%status%)", level: "minimal", targets: [], fields: { minimal, extended, complete } }`.
     The field sets are the defaults of `DEFAULT_FIELDS`, and a test keeps both
-    equal. A query is `{ id, jql, level, note }`. `level` takes `default`,
+    equal. A query is `{ id, jql, level, note, form }`. `level` takes `default`,
     `minimal`, `extended` or `complete`. `note` holds the GUID of the note that
-    gets the results. A random string made when the query is
+    gets the results. `form` takes `list` (the default) or `table`. A random string made when the query is
     added becomes its `id`, so a watermark survives harmless edits such as a
     note rename. `store.js` persists a `{ jql, level, note, template, site }`
     fingerprint, so `refresh.js` resets the watermark of that query when one of
@@ -1316,7 +1539,7 @@ build and returns to this design.
 *   **Type / Scope**: install-from-URL manifest.
 *   **Proposed Changes**: as `../thymer-languagetool/thymer-plugin.json`, with
     `id: "davdittrich.jira"`, `name: "Jira"`, `type: "global"`, `description`,
-    `version: "0.2.0"`, and `files: { config: "plugin.json", js: "dist/plugin.js" }`.
+    `version: "0.3.0"`, and `files: { config: "plugin.json", js: "dist/plugin.js" }`.
     No CSS file.
 
 #### 10. `src/jira.js` (Create)
@@ -1360,7 +1583,10 @@ build and returns to this design.
         site or token is not held (g6f). The cancel signal is checked at dispatch, after the
         pacing wait, and again when the reply arrives: a late reply becomes
         `cancelled`. plugin.js builds the signal from `identityChanged`, so a
-        new site or cloud ID cancels too, and Paste rechecks it before its write. The write branches are removed.
+        new site or cloud ID cancels too. A configuration save cancels a round
+        as well, but no Paste and no Embed, because only a round writes result
+        regions.
+        Paste rechecks it before its write. The write branches are removed.
         A request in flight is aborted once the signal turns true (checked every
         250 ms), so the shared queue does not wait out the timeout (g6f). Error
         messages name the request path without its query or cloud ID, and carry
@@ -1376,7 +1602,7 @@ build and returns to this design.
 *   **Proposed Changes**:
     *   `keysOf(segment, site)`: returns `Array<{ key, start, end }>` for all
         keys in a `text` segment
-        (`/(?<![A-Z0-9_-])([A-Z][A-Z0-9_]+-\d+)(?![A-Z0-9_-])/g`), or `[{ key, start: 0, end: 0 }]`
+        (`/(?<![\p{Ll}\p{Lu}0-9_-])([A-Z][A-Z0-9_]+-\d+)(?![\p{Ll}\p{Lu}0-9_-])/gu`), or `[{ key, start: 0, end: 0 }]`
         for a `link` or `linkobj` URL `https://<site>/browse/<KEY>` (allowing
         optional `?query` or `#fragment`; skipped when `site` is empty).
     *   `normalizeSite(site)`: strips scheme, path, and trailing `/` to a bare
@@ -1400,8 +1626,14 @@ build and returns to this design.
         are ignored: `%fixversion%` → `fixVersions`, `%statuscategory%` →
         `status`, others lowercase token name.
     *   `fieldText(value)` and `fieldsMd(list, issue)`: the escaped text of the `fields`
-        part, one `Name: value` line for each field that has no place of its own.
-    *   `owned(level, issue, list?)`: the level-owned values, the full
+        part, one `Name: value` line for each field that has no place of its own. An
+        object shows its displayName, name, value or key (a parent), a cascading
+        select shows its value and child as `HW > Disk`, an attachment shows its
+        filename, and an issue link shows its type side and the key, for example `blocks ABC-2`.
+        The counters show their value: votes (`0`), watchCount (`3`), a progress as its percent
+        (`50%`) or else its total, a time tracking as its parts that exist (`2h spent, 3h left,
+        5h estimated`), and a worklog as its total.
+    *   `owned(level, issue, list?)`: the summary, the full
         hash (32-bit FNV-1a as 8-char lowercase hex over the UTF-8 bytes of
         recursively key-sorted JSON) and the stamp of "Ticket store". The
         hashed value holds the summary, the `[id, name, text]` of each other
@@ -1413,9 +1645,9 @@ build and returns to this design.
         `{ key, hash, parts?, level?, setId? }`. It returns one entry per issue
         with `action` and `redo`. The `action` is `create`, `update` or `skip`.
         A row is skipped only when its hash is equal and it is not stale. `redo`
-        names the body parts to rewrite: a part whose stored hash is missing or
-        differs.
-    *   `toMarkdown(adf)`: returns `""` for null/invalid ADF; implements the
+        names the body parts to rewrite: a part that the level holds with
+        another stored hash or none, or that left the level: the part is emptied.
+    *   `toMarkdown(adf, tables = true)`: returns `""` for null/invalid ADF; implements the
         node table of "Rich text" (skipping Markdown escaping for `code` marks
         and `codeBlock`s; wrapping inline `code` in `` `` `...` `` `` when text
         contains `` ` ``; one style per run of neighbouring text: `code`, else
@@ -1467,10 +1699,11 @@ build and returns to this design.
         that another device makes later (kvl7.20). "Jira data" holds the records
         "state" and "links" (lowest-GUID tie-breaker).
     *   `state`: every value is line meta (`setMetaProperty`) on the one reserved
-        state line: `jira.round`, `jira.wm.<id>`, `jira.fp.<id>` and
-        `jira.reconciled`. The API has `getRound()` and `setRound(ms)`,
-        `getWatermark(id)` and `setWatermark(id, wm, fp)` (one write for the
-        pair), `clearLinksWatermark()`, and `getReconciled()` and
+        state line: `jira.round`, `jira.wm.<id>`, `jira.fp.<id>`,
+        `jira.behind.<id>` and `jira.reconciled`. The API has `getRound()` and
+        `setRound(ms)`, `getWatermark(id)` and
+        `setWatermark(id, wm, fp, behind)` (one write for the three),
+        `getReconciled()` and
         `setReconciled(ms)`. Every read is live.
     *   `lines`: the link index and the line operations. The index rules are in
         "Links".
@@ -1486,10 +1719,10 @@ build and returns to this design.
             `rewriteAction`: `written`, `skipped`, `detached`, `deferred` or
             `indexed`. `recentlyEdited(line)` is true if a local
             `lineitem.updated` fired for that line in the last 1.5 s.
-        *   `isSelfWrite` and `isHidden(collectionGuid)` serve the event
-            handlers.
+        *   `isOwnWrite`, `isSelfWrite` and `isHidden(collectionGuid)` serve the
+            event handlers.
     *   `tickets`: `rows()` (the stored `{ key, hash, parts, level, setId }` of the
-        current site), `upsert(issue, owned, rendered)`, `guidOf(key)`, `ids()`
+        current site), `upsert(issue, owned, rendered)`, `guidOf(key)`
         and `trashOrphans(opts)`. The rules are in "Ticket store" and "Orphan
         pass".
         *   Property provisioning matches fields by `id`, then by `label`, and
@@ -1508,8 +1741,10 @@ build and returns to this design.
             kvl7.31). A scan that was in flight when the event came can still
             list it, so the store keeps a set of trashed GUIDs and never maps
             them (`src/store.js:197`).
-    *   `results`: `read(note)` and `write(note, entries)`. The rules are in
-        "Result notes". `embeds`: `ok()` and `ensure(line, record | null, note?, held?)`.
+    *   `results`: `gone(note)` is true for a missing or trashed note and reads
+        no line; `read(note)` returns `keys` (result lines and tables) and `lines`
+        (result lines alone); `write(note, entries)` and `writeTable(note,
+        keys, signature, md)`. The rules are in "Result notes" and "Result tables". `embeds`: `ok()` and `ensure(line, record | null, note?, held?, region?)`.
         The rules are in "Embeds".
     *   `off()` removes every listener that `openStore` registered.
 
@@ -1519,7 +1754,7 @@ build and returns to this design.
 *   **Proposed Changes**:
     *   `blockedBy({ now, round, running, authHalt, hasToken, siteMismatch, localCooldownUntil })`
         returns the first closed gate, or `null` when a round may start. A
-        manual refresh reports it. `gatesOpen` is the subset that Paste shares: a token, no site
+        manual refresh reports it. `closedGate` checks the subset that Paste shares: a token, no site
         mismatch, no auth halt and `now >= (localCooldownUntil ?? 0)`.
     *   `refresh({ jira, store, config, session, now, reconcile })` returns
         `{ fetched, written, halted?, errors? }` and runs the steps of "Refresh
@@ -1527,8 +1762,9 @@ build and returns to this design.
         rewrites. It reads and updates `session.issueCache`, `session.lastIssue`,
         `session.timeZone` and `session.localCooldownUntil`.
     *   `upsertKeys(round, keys, level)` is the fetch-and-upsert of step 5.
-        `upsertNow(deps, keys, level)` takes the round lock, runs it and gives
-        the lock back, so the Embed command leaves no 10-minute block behind.
+        `upsertNow(deps, keys, level)` runs it without the round lock: it neither
+        reads nor writes `jira.round`, so the Embed command stops no round of
+        another device.
     *   `pasteFailureAction`, `coolDown` and `cacheIssue` hold the rules of
         paste failures, cooldowns and the session cache, so tests can pin them.
     *   In-memory cache: `session.issueCache` (`Map` of key to the last fetched
@@ -1544,11 +1780,12 @@ build and returns to this design.
     `./engine.js`). Key `davdittrich.jira.auth` holds `{ site, token, cloudId }`.
     Exports `readAuth`, `writeAuth`, `clearAuth` and `replaceAuth(expected, next)`:
     a compare-and-set that writes (or clears on `null`) only while the stored
-    auth equals `expected`. Test connection and the Save restore use it, so a
-    Clear token during their await wins. A cloud ID a round stored meanwhile
+    auth equals `expected`. Test connection, Save and the Save restore use it,
+    so a Clear token during their await wins. A cloud ID a round stored meanwhile
     beside an `expected` without one is not a change (yz8). `identityChanged(stored, site, token,
-    cloudId?)` is the one identity rule: settings, Paste and the plugin's cancel
-    signal read it.
+    cloudId?)` is the one identity rule: `sessionAuth`, Paste and the plugin's
+    cancel signal read it. `sessionAuth(session, auth?)` is how plugin.js and
+    Paste read the auth for a call or a gate; on a change it resets the session.
 
 #### 15. `src/settings.js` (Create, adapted)
 
@@ -1556,24 +1793,61 @@ build and returns to this design.
 *   **Proposed Changes**: `openSettings(owner, panel, session)` from
     `../thymer-todo/src/settings.js`. Fields: the site, the token (empty means
     unchanged), the cloud ID (shown and editable), the template with a live
-    preview against `session.lastIssue`, the default level, the fields of each
+    preview against `session.lastIssue` (before a sync: the sample `SAMPLE_ISSUE`
+    as `Example: DEMO-123 ...`), the default level, the fields of each
     level and the queries.
     *   Fields per level: one input per level, with comma-separated entries that
         list only what the level adds. Save resolves a changed input once
-        through `jira.fields()`: an ID first, then a name that ignores case. An
-        unknown `customfield_<digits>` stays with a warning. Any other unknown
-        entry refuses the save and nothing is written.
-    *   Queries: JQL, level (with `default`), the note shown by name. "Use the open note" takes the note that was open before
+        through `jira.fields()`: an ID first, then a name among the stored fields
+        (own level, then the others), then a name that ignores case. So a doubled
+        name keeps the ID it was saved with. An unknown `customfield_<digits>`
+        stays with a warning. Any other unknown
+        entry refuses the save and nothing is written. A field whose name holds
+        a comma shows as its id.
+    *   Queries: JQL, level (with `default`), the note shown by name and the form
+        shown read only. "Use the open note" takes the note that was open before
         the panel. A query can be added or removed.
+    *   Keyboard and screen reader: each query row is a group named `Query N`.
+        "Use the open note" changes its row without a redraw and says in the
+        status line "The query will use the note NAME. Select Save to finish."
+        (or "The query will use the open note. Select Save to finish." for a
+        note without a name). The line keeps the status icon as it was. After Remove the
+        focus goes to the next row's Remove, or to Add query; after Clear token
+        it goes to the token field. A running Test connection or Save is
+        `aria-disabled`, so it keeps the focus. The styles fix no theme colour.
+    *   Site: Test connection and Save read the field through one helper. A
+        value that gives no host name with a dot says "The site is not a host
+        name. Enter it like example.atlassian.net." and writes nothing.
+    *   A failed cloud ID lookup names `https://SITE/_edge/tenant_info`, where
+        the user copies `cloudId` from. A passed test while the saved site
+        (read live) is another one adds "Links will open https://SITE. Select
+        Save to finish." A Save that leaves no cloud ID stored still saves and
+        warns "No cloud ID is stored, so tickets may not sync: select Test
+        connection." A Save after which the token is gone (a Clear token
+        during the save) says "Saved. The token was cleared on this device;
+        enter a new one and select Test connection." with no cloud ID warning;
+        other warnings are added behind "Warning:".
     *   Save refuses a query with no JQL or no note, and two queries on one note.
+        The panel draws the stored configuration, read live, and remembers its
+        site, template, level and fields, again after each Save of its own.
+        When they differ from the stored ones right before the auth write, Save
+        writes nothing and says "The settings were changed in another panel or
+        on another device. Reopen Settings, then make your change again."
         It keeps a query that a line command stored while the panel was open,
-        unless the panel removed it. It writes the auth first and restores it
-        when the configuration save fails or is refused.
+        unless the panel removed it. A row that the user did not edit takes the
+        query that is stored now, and an edited row wins. The stored queries are
+        read after the field lookup, with no wait before the save. A successful
+        save makes the saved queries the panel's new baseline and shows them,
+        and keeps a change made while it ran. Save writes
+        the auth first and restores it
+        when the configuration save fails or is refused. A Clear token or a
+        newer token during the field lookup wins: Save says "The stored token
+        changed during the save; nothing was saved." and saves no configuration.
     *   Buttons: Test connection (`me()`), Clear token and Save. Test connection
-        and Save persist the resolved `cloudId` to `davdittrich.jira.auth`. A
-        change of site or token clears `session.timeZone`. A new token that is
-        saved or passes Test connection clears `session.authHalt`. A trust note
-        says that other plugins can read the token.
+        and Save persist the resolved `cloudId` to `davdittrich.jira.auth`.
+        `sessionAuth` resets the session after a change of site, token or cloud
+        ID. A passed Test connection also clears `session.authHalt`. A trust
+        note says that other plugins can read the token.
 
 #### 16. `plugin.js` (Create)
 
@@ -1589,30 +1863,39 @@ build and returns to this design.
         `openStore(this.data, this.events, { getSite, onError })`, one open at a
         time. When it is open, the page check runs.
     *   Commands, each with the label prefix "Jira: ": Refresh now and Settings.
-        Import JQL… opens settings. Peek ticket and Embed ticket… act on the
+        Add a query… opens settings. Peek ticket and Embed ticket… act on the
         open note. Clear token clears the token. The rules are in "Commands".
     *   Line commands: `createLineCommands` (from the package) gets the
         workspace guid, the store's line writer `lines.write` and its
-        hidden-collection rule `lines.isHidden`, and registers `!jira` and
-        `!jira-jql`. A name that another plugin holds shows one status line.
+        hidden-collection rule `lines.isHidden`, and registers `!jira`,
+        `!jira-jql` and `!jira-table`. A name that another plugin holds shows one status line.
         Unload runs each cleanup in its own `try`, so `off()` always runs and
         removes the entries.
     *   Paste: a local `lineitem.created`, or a `lineitem.updated` that carries
         segments, arms one 1.5 s timer per line. A line of a hidden collection
-        arms none. `runPaste` then follows "Paste". Its gates are `gatesOpen`,
+        arms none, and neither does an own write (`lines.isOwnWrite` on a created
+        event, `lines.isSelfWrite` on an updated one). `runPaste` then follows "Paste". Its gates are `closedGate`,
         its eligibility check is `store.lines.eligibleForPaste`, and it leaves a
         line that `claimsLine` names.
     *   Page check: `panel.navigated` and `panel.focused` call `checkPage`. The
         active record counts as Jira data when the link index lists it or when
         it is the note of a query. Then `blockedBy` decides. `refresh` runs with
         `reconcile` true when `jira.reconciled` is 24 hours old or older.
-    *   Settings save: `saveSettings` first clears the result region of every
+    *   Settings save: a configuration equal to the stored one is not saved and
+        reloads no device. Else `saveSettings` first clears the result region of every
         query that the save drops, replaces or moves to another note. Then it
         saves `site`, `template`, `level`, `targets` and `fields` into the
-        configuration.
+        configuration. Only one save runs at a time. A second one is refused
+        with a message, and a refused line command gets its text back. A queue
+        would run after the reload, in an instance that Thymer has unloaded. A
+        line command and the settings panel start from the stored
+        configuration (`liveConf`), read through a fresh plugin handle, because
+        an instance keeps the configuration of its load.
     *   Status bar: idle with the time of the last refresh, or the message of the
         last error kind formatted by `describe(err)`, with the action that
-        fixes it. `setStatus` is the one writer of the item. The text shows in
+        fixes it. A round with several errors shows the last one that is no
+        notice about a cap, else the last one, and counts the others.
+        `setStatus` is the one writer of the item. The text shows in
         full for 8 seconds, then the label shrinks to nothing and the icon
         stays, so the item takes little room. The caller names a tone. With
         `ok` the icon is the ticket, with `problem` (the default) a warning
@@ -1672,8 +1955,8 @@ build and returns to this design.
 *   **Proposed Changes**:
     *   `blockedBy` names the closed gate that blocks a round. The gates are
         no token, a site mismatch, a cooldown, an auth halt, less than 10
-        minutes since the last round and another round running. `gatesOpen` is
-        the shared subset that Paste uses.
+        minutes since the last round and another round running. `closedGate`
+        checks the shared subset that Paste uses.
     *   Watermarks:
         *   the first round queries from the epoch and stores no watermark when 0
             issues return;
@@ -1695,6 +1978,10 @@ build and returns to this design.
         *   a key with no ticket record is fetched by key before its line is
             written;
         *   the round passes the record GUID of each ticket to the region write.
+    *   Result tables: the columns and the row order; a ticket without a column
+        field is fetched once; a ticket Jira did not return leaves the table; an
+        unchanged table asks only the membership; 200 tickets give 199 rows and a
+        message, and every key stays protected from the orphan pass.
     *   Levels:
         *   a key that a minimal and a complete query name is upserted once, at
             complete;
@@ -1706,8 +1993,9 @@ build and returns to this design.
             (kvl7.28);
         *   a stale row (no level, a lower level or a changed field list) is
             fetched again without the `updated` filter.
-    *   Cost: when nothing changed, a round makes one keys-only search and one
-        batch search per query, one search per link chunk and no write. An
+    *   Cost: when nothing changed, a round makes one membership search
+        (key and `updated`) and one batch search per query, one search per link chunk and no write. A
+        chunk holds no key that the membership shows as unchanged. An
         unchanged ticket causes no write. Link keys go in chunks of 500.
     *   Links: a ticket that a query already fetched is not asked again. A
         ticket that only a link names goes in the link chunk. A changed link is
@@ -1731,8 +2019,8 @@ build and returns to this design.
         hourly one and the baseline run start no orphan pass. A failed region
         write, a failed membership, an unreadable ticket store or a lost lock
         each stop it.
-    *   `upsertKeys` and `upsertNow`: chunking, the shared upsert helper, the
-        lock taken and given back, and the auth failure that restores it.
+    *   `upsertKeys` and `upsertNow`: chunking, the shared upsert helper, no
+        write of the shared round, and the auth failure that halts.
 
 #### 21. `test/fakes.js` and `test/fixtures/*.json` (Create)
 
@@ -1802,6 +2090,10 @@ build and returns to this design.
             in query order. A key that left loses its line and its child. A
             refused delete throws. A write reports its changes. A gone note
             answers `{ gone: true }`.
+        *   Result tables: one table of the plugin under the first marker, no SDK write for an
+            identical signature, a failed or stopped write is repaired, one form
+            at a time, and no user table is deleted. The cell links enter no
+            index, and the created events are known for five seconds.
         *   Embeds: the self-check passes, fails and removes only its own line.
             A result line gains one embed as first child, also when the line is
             not readable by GUID yet. A duplicate embed goes, and so does an
@@ -1815,11 +2107,12 @@ build and returns to this design.
             write is retried. A collection with a marker is plugin data, a late
             or losing one too.
     *   `plugin.test.js` covers the gates, the cooldowns and the auth halt. It
-        covers `readConfig`: a query has a note and no form, a stored collection
+        covers `readConfig`: a query has a note and a form, a stored collection
         is dropped, a missing ID stays stable, and the field sets validate. It
         covers `checkPage` (a round only for a query's note), Peek, Embed ticket,
-        `!jira` and `!jira-jql` with its argument parser. A removed, replaced or
-        re-noted query clears its old region once, before the save.
+        `!jira`, `!jira-jql` and `!jira-table` with their argument parser. A removed, replaced or
+        re-noted query clears its old region once, before the save. A save stops
+        the running round.
     *   `settings.test.js` covers the identity and cloud ID rules and the Save
         and Test connection races. It covers queries: a note and a JQL are
         required, one query per note, "Use the open note", and a query that a
@@ -1848,8 +2141,8 @@ build and returns to this design.
     test.
 *   **Efficiency checks** (G5), measured in `refresh.test.js` with a counting
     fake:
-    *   nothing changed: one keys-only search and one batch search per query,
-        one search per link chunk, and 0 writes;
+    *   nothing changed: one membership search (key and `updated`) and one
+        batch search per query, one search per link chunk, and 0 writes;
     *   a page without Jira data: 0 requests;
     *   a second page or a second device within 10 minutes of a round: 0
         requests;

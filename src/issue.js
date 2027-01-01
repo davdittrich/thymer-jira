@@ -1,9 +1,5 @@
 // @ts-check
-// Pure rules for the Jira plugin: no SDK, no fetch, no clock, no storage. Task 3 subset:
-// site normalization, token redaction, the template table (render / unknownTokens) and
-// linkTitle; task 4 adds keysOf, fieldsFor and the paste conversion (linkify); task 5 the sync
-// rules (owned, plan, stale, resolveLevel, formatJqlTime, withUpdatedFilter); task 6 the ADF-to-
-// Markdown converter and comment formatting. Every File 11 export lives here now.
+// Pure rules for the Jira plugin: no SDK, no fetch, no clock, no storage.
 
 /** The known %token% names, matched case-insensitively (design: "Fixed defaults"). */
 const TOKENS = new Set(["key", "summary", "status", "statuscategory", "assignee", "priority", "issuetype", "reporter", "resolution", "fixversion"]);
@@ -150,13 +146,13 @@ export function fieldsFor(level, template, fields) {
 
 /** The one owner of the issue key shape (by7.9). */
 const KEY = "[A-Z][A-Z0-9_]+-\\d+";
-/** A bare issue key: not glued to other key characters on either side. */
-const KEY_RE = new RegExp(`(?<![A-Z0-9_-])(${KEY})(?![A-Z0-9_-])`, "g");
+/** A bare issue key: not glued to a letter, digit, _ or - on either side. Not \p{L}: Japanese and Chinese text has no spaces. */
+const KEY_RE = new RegExp(`(?<![\\p{Ll}\\p{Lu}0-9_-])(${KEY})(?![\\p{Ll}\\p{Lu}0-9_-])`, "gu");
 /** The key of a `/browse/<KEY>` path, nothing else. */
 const BROWSE_RE = new RegExp(`^/browse/(${KEY})$`);
 const WHOLE_KEY_RE = new RegExp(`^${KEY}$`);
 /** A URL written as plain text: a key inside it belongs to that URL, never to the configured site (jjq0). shortcut: a scheme-less `host/browse/KEY` still matches as a bare key; widen this when such text shows up. */
-const TEXT_URL_RE = /[a-z][a-z0-9+.-]*:\/\/\S+/gi;
+const TEXT_URL_RE = /(?<![a-z0-9+.-])[a-z0-9+.-]+:\/\/\S+/gi; // the lookbehind keeps a long word linear: one start per run
 
 /** True for a string that is one whole issue key, so it is safe inside JQL and a browse URL. @param {unknown} k */
 export const isIssueKey = (k) => typeof k === "string" && WHOLE_KEY_RE.test(k);
@@ -201,6 +197,13 @@ export function keysOf(segment, site) {
 export const parseJiraTime = (s) => Date.parse(String(s ?? "").replace(/([+-]\d\d)(\d\d)$/, "$1:$2"));
 
 /**
+ * One Intl.DateTimeFormat per time zone, made on first use. Building a formatter costs far more
+ * than using one, and a list of comments formats every comment in the same zone.
+ * @type {Map<string, Intl.DateTimeFormat>}
+ */
+const jqlFormatters = new Map();
+
+/**
  * The JQL time format: "YYYY-MM-DD HH:mm" in `timeZone`, hour cycle 23 so midnight renders
  * as 00. An unusable zone falls back to UTC instead of throwing mid-query.
  * @param {number} epochMs @param {string} [timeZone]
@@ -208,7 +211,12 @@ export const parseJiraTime = (s) => Date.parse(String(s ?? "").replace(/([+-]\d\
 export function formatJqlTime(epochMs, timeZone = "UTC") {
   /** @param {string} tz */
   const partsOf = (tz) => {
-    const fmt = new Intl.DateTimeFormat("en-GB", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    let fmt = jqlFormatters.get(tz);
+    if (!fmt) {
+      // An unusable zone throws here, before it is stored, so the UTC fallback is never cached.
+      fmt = new Intl.DateTimeFormat("en-GB", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      jqlFormatters.set(tz, fmt);
+    }
     /** @type {Record<string, string>} */ const p = {};
     for (const part of fmt.formatToParts(new Date(epochMs))) p[part.type] = part.value;
     return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
@@ -278,16 +286,22 @@ function fnv1a(text) {
 /** A string or "": missing names and strings hash as empty, never as undefined. @param {unknown} v */
 const str = (v) => (typeof v === "string" ? v : "");
 
-/** The id of an effective field list: it changes when a field is added, dropped, renamed or moved, so a stamp that holds it goes stale then (kvl7.22). @param {Field[]} list */
-const setIdOf = (list) => fnv1a(JSON.stringify(canonical(list)));
+/** Raise it when the converter writes other Markdown for a stored ticket. 2: native tables (h5tq). 3: expand titles, task states, emoji names (nv28). */
+const CONVERTER = 3;
+
+/** The id of an effective field list and the converter: it changes when a field is added, dropped, renamed or moved, so a stamp that holds it goes stale then (kvl7.22). @param {Field[]} list */
+const setIdOf = (list) => fnv1a(JSON.stringify(canonical([CONVERTER, list])));
 
 /**
  * One field value as one line of text: a string (escaped, since a Jira user writes it), number, boolean or date string; an object by
- * its displayName, name or value; an array joined with ", "; an ADF document through toMarkdown;
+ * its displayName, name, value, key, filename, votes or watchCount, a progress percent with a % sign (else its total),
+ * a time-tracking object's parts, a worklog's total; a cascading child after " > ", an issue link as its type side and key;
+ * an array joined with ", "; an ADF document through toMarkdown;
  * null or missing as "". Line breaks fold to spaces, so a value never breaks the "Name: value" line.
- * @param {unknown} value @returns {string}
+ * In a table cell (`cell`) an ADF document follows the cell rule instead, cellText.
+ * @param {unknown} value @param {boolean} [cell] @returns {string}
  */
-export function fieldText(value) {
+export function fieldText(value, cell = false) {
   /** @param {unknown} v @returns {string} */
   const text = (v) => {
     if (v == null) return "";
@@ -295,9 +309,22 @@ export function fieldText(value) {
     if (typeof v === "number" || typeof v === "boolean") return String(v);
     if (Array.isArray(v)) return v.map(text).filter(Boolean).join(", ");
     const o = /** @type {any} */ (v);
-    if (Array.isArray(o.content)) return toMarkdown(o);
-    return text(o.displayName ?? o.name ?? o.value);
+    if (Array.isArray(o.content)) return cell ? cellText(o, 0) : toMarkdown(o, false); // a table needs lines of its own
+    const link = o.outwardIssue ?? o.inwardIssue; // an issue link: its type's side, then the key of the issue on that side
+    if (o.type && link) return [text(o.outwardIssue ? o.type.outward : o.type.inward), text(link.key)].filter(Boolean).join(" ");
+    // Each later source fills in only when the ones before it are empty, so no shape that shows a value today changes.
+    const head = text(o.displayName ?? o.name ?? o.value ?? o.key ?? o.filename ?? o.votes ?? o.watchCount)
+      || (o.percent != null ? `${text(o.percent)}%` : "")
+      || timeText(o)
+      || text(o.total);
+    return o.child ? [head, text(o.child)].filter(Boolean).join(" > ") : head; // a cascading select: parent > child
   };
+  /** The parts of a time-tracking object that exist, spent then left then estimated (3p4x). @param {any} o */
+  const timeText = (o) => [[o.timeSpent, "spent"], [o.remainingEstimate, "left"], [o.originalEstimate, "estimated"]]
+    .map(([v, word]) => [text(v), word])
+    .filter(([s]) => s)
+    .map(([s, word]) => `${s} ${word}`)
+    .join(", ");
   return text(value).replace(/\s*[\r\n]+\s*/g, " ").trim();
 }
 
@@ -308,8 +335,14 @@ export function fieldText(value) {
  */
 export const fieldsMd = (list, issue) => list.filter((f) => !SPECIAL_IDS.has(f.id)).map((f) => lineSafe(`${fieldText(f.name)}: ${fieldText(issue?.fields?.[f.id])}`)).join("\n\n");
 
+/** Does the converter write this node otherwise than an earlier version did? @param {any} n */
+const isNewForm = (n) => ["table", "expand", "nestedExpand", "taskItem"].includes(n?.type) || (n?.type === "emoji" && !n.attrs?.text);
+
+/** The hash of one body part. Only a part with a node of a new form holds the converter version, so other bodies are not rewritten. @param {any} value @param {any[]} docs */
+const partHash = (value, docs) => fnv1a(JSON.stringify(canonical(docs.some((d) => holds(d, isNewForm)) ? [CONVERTER, value] : value)));
+
 /**
- * The values one level owns on a record, plus the 8-char hash of their normalized form.
+ * The title one level owns on a record, plus the 8-char hash of the normalized owned values.
  * Every owned value must sit in the hash or a change to it would be skipped forever: the summary,
  * the [id, name, text] of every other field of `list`, and the raw description and comments when
  * the list holds them (the structured ones keep null and [] instead of ""). `list` is the level's
@@ -320,30 +353,29 @@ export const fieldsMd = (list, issue) => list.filter((f) => !SPECIAL_IDS.has(f.i
  * skip; a part hash decides which body part a changed ticket rewrites (c3u); the level and the
  * setId decide staleness (stale()). readStamp below is the one reader of the format.
  * @param {string} level @param {any} issue @param {Field[]} [list]
- * @returns {{ hash: string, parts: { description?: string, comments?: string }, stamp: string, values: Record<string, any> }}
+ * @returns {{ hash: string, parts: { description?: string, comments?: string }, stamp: string, summary: string }}
  */
 export function owned(level, issue, list = levelFields(undefined, level)) {
   const f = issue?.fields ?? {};
   const has = (/** @type {string} */ id) => list.some((x) => x.id === id);
-  /** @type {Record<string, any>} */ const values = { summary: str(f.summary) };
-  /** @type {Record<string, any>} */ const hashed = { summary: values.summary, fields: list.filter((x) => !SPECIAL_IDS.has(x.id)).map((x) => [x.id, x.name, fieldText(f[x.id])]) };
+  const summary = str(f.summary);
+  /** @type {Record<string, any>} */ const hashed = { summary, fields: list.filter((x) => !SPECIAL_IDS.has(x.id)).map((x) => [x.id, x.name, fieldText(f[x.id])]) };
   /** @type {{ description?: string, comments?: string }} */ const parts = {};
   if (has("description")) {
     const description = f.description ?? null;
     hashed.description = description;
-    parts.description = fnv1a(JSON.stringify(canonical(description)));
+    parts.description = partHash(description, [description]);
   }
   if (has("comment")) {
     const comments = Array.isArray(f.comment?.comments) ? f.comment.comments : null;
-    values.comments = comments;
     /** @type {Record<string, any>} */ const commentPart = { comments };
     // Only a list still short of its total: a deletion past the newest 100 changes the omission line alone (781).
     if (comments && f.comment.total > comments.length) commentPart.commentTotal = f.comment.total;
     Object.assign(hashed, commentPart);
-    parts.comments = fnv1a(JSON.stringify(canonical(commentPart)));
+    parts.comments = partHash(commentPart, (comments ?? []).map((/** @type {any} */ c) => c?.body));
   }
   const hash = fnv1a(JSON.stringify(canonical(hashed)));
-  return { hash, parts, stamp: [hash, parts.description ?? "", parts.comments ?? "", level, setIdOf(list)].join(" "), values };
+  return { hash, parts, stamp: [hash, parts.description ?? "", parts.comments ?? "", level, setIdOf(list)].join(" "), summary };
 }
 
 /**
@@ -399,6 +431,7 @@ export function makeTarget(t, i) {
     jql: typeof t.jql === "string" ? t.jql : "",
     level: QUERY_LEVELS.includes(t.level) ? t.level : "default",
     note: typeof t.note === "string" ? t.note : "",
+    form: t.form === "table" ? "table" : "list",
   };
 }
 
@@ -415,8 +448,9 @@ export function highestLevel(levels) {
 /** @typedef {{ key: string, action: "create" | "update" | "skip", issue: any, owned: ReturnType<typeof owned>, redo: { description: boolean, comments: boolean } }} PlanEntry */
 
 /**
- * Compares every returned issue with the stored row of its key. A part is redone when the row has
- * no hash for it or the hash differs, so an old row, which has none, redoes both (c3u). A row is
+ * Compares every returned issue with the stored row of its key. A part is redone when its hash in
+ * the row and in the level differ: it changed, is new, or left the level: the part is emptied. An
+ * old row has no part hash, so it redoes every part the level holds (c3u). A row is
  * skipped only when its hash matches and it is not stale (an old format gets its stamp rewritten).
  * @param {any[]} issues
  * @param {Array<{ key: string, hash: string, parts?: { description?: string, comments?: string }, level?: string, setId?: string }>} rows @param {string} level @param {LevelFieldSets} [fields]
@@ -429,7 +463,7 @@ export function plan(issues, rows, level, fields) {
     const row = byKey.get(issue.key);
     const own = owned(level, issue, levelFields(fields, level));
     /** @param {"description" | "comments"} p */
-    const redoPart = (p) => !row?.parts?.[p] || row.parts[p] !== own.parts[p];
+    const redoPart = (p) => row?.parts?.[p] !== own.parts[p];
     const redo = { description: redoPart("description"), comments: redoPart("comments") };
     if (!row) out.push({ key: issue.key, action: "create", issue, owned: own, redo });
     else out.push({ key: issue.key, action: row.hash === own.hash && !stale(row, level, fields) ? "skip" : "update", issue, owned: own, redo });
@@ -455,6 +489,42 @@ export const resultSegments = ({ title, url }) => [{ type: "linkobj", text: { li
 /** One input or output segment of linkify; the SDK accepts these plain objects (P0.8). */
 /** @typedef {{ type: string, text: any }} Seg */
 
+/** The `[title](` that ends a text segment; the title may hold bracket pairs, one level deep. */
+const COPIED_RE = /\[((?:[^[\]]|\[[^[\]]*\])*)\]\($/;
+
+/**
+ * Thymer pastes a copied link as broken Markdown: `[title](` ends a text segment, and the next
+ * segment is a link whose text is `URL)` plus whatever followed (ahz0). Each such pair becomes a
+ * `link` segment of the bare URL when the URL is an issue of the site, the title holds that key and
+ * `has` accepts it. Everything else passes through.
+ * @param {Seg[]} segments @param {string} site @param {(key: string) => boolean} [has]
+ */
+export function copiedLinks(segments, site, has = () => true) {
+  const out = [...segments];
+  for (let i = 0; i + 1 < out.length; i++) {
+    const { type, text } = out[i];
+    const next = out[i + 1];
+    if (type !== "text" || typeof text !== "string" || next.type !== "link" || typeof next.text !== "string") continue;
+    const open = COPIED_RE.exec(text);
+    const close = next.text.indexOf(")");
+    if (!open || close < 0) continue;
+    const url = next.text.slice(0, close);
+    const [m] = urlKey(url, site);
+    if (!m || !keysOf({ type: "text", text: open[1] }, site).some((k) => k.key === m.key) || !has(m.key)) continue;
+    const head = open.index ? [{ type: "text", text: text.slice(0, open.index) }] : [];
+    let rest = next.text.slice(close + 1);
+    let used = 2;
+    const after = out[i + 2];
+    if (rest && after?.type === "text" && typeof after.text === "string") {
+      rest += after.text;
+      used = 3;
+    }
+    out.splice(i, used, ...head, { type: "link", text: url }, ...(rest ? [{ type: "text", text: rest }] : []));
+    i += head.length; // the next turn starts at the rest: it can open the next copied link
+  }
+  return out;
+}
+
 /**
  * The paste conversion, pure: a resolved `link` segment becomes one whole linkobj, every
  * resolved span of a `text` segment splits into non-empty `[prefix, linkobj, suffix]`
@@ -471,7 +541,7 @@ export function linkify(segments, site, template, issues) {
     out.push({ type: "linkobj", text: { link: browseUrl(site, key), title } });
     converted.set(key, title);
   };
-  for (const seg of segments) {
+  for (const seg of copiedLinks(segments, site, (key) => issues.has(key))) {
     if (seg.type === "link") {
       const [m] = keysOf(seg, site);
       const issue = m ? issues.get(m.key) : undefined;
@@ -507,6 +577,8 @@ export function linkify(segments, site, template, issues) {
 const MD_CAP = 10_000;
 /** Deeper ADF renders as a pointer; Jira's own editor nests far less. */
 const MAX_DEPTH = 30;
+/** The importer keeps this many rows of a table, the header included. */
+export const TABLE_ROWS = 200;
 const TRUNCATED_NOTE = "… [truncated, see Jira]";
 const OMITTED_ROOM = 80; // the omission line and its blank line fit inside the cap
 /** Markdown-control punctuation escaped once, in the text handler only. */
@@ -516,11 +588,11 @@ const escapeMd = (s) => String(s ?? "").replace(ESCAPE_RE, "\\$&").replace(/!$/,
 /** Only http(s) destinations ever become links; every other scheme renders as plain text (S8). @param {unknown} u */
 const isHttpUrl = (u) => /^https?:\/\//i.test(String(u ?? "").trim());
 /**
- * Percent-encodes whitespace and the characters that would break a link target: < > ( ). Parens
+ * Percent-encodes whitespace and the characters that would break a link target or a table row: < > ( ) |. Parens
  * are spelled out because encodeURIComponent keeps them; the rest go through it, so a tab is %09
  * and a non-ASCII space is its UTF-8 escape. @param {string} u
  */
-const encodeTarget = (u) => String(u).trim().replace(/[\s<>()]/g, /** @param {string} c */ (c) => (c === "(" ? "%28" : c === ")" ? "%29" : encodeURIComponent(c)));
+const encodeTarget = (u) => String(u).trim().replace(/[\s<>()|]/g, /** @param {string} c */ (c) => (c === "(" ? "%28" : c === ")" ? "%29" : encodeURIComponent(c)));
 
 /** The code fence for one inline-code string: one backtick longer than its longest run, padded when the text touches an edge backtick. @param {string} raw */
 function codeFence(raw) {
@@ -531,24 +603,39 @@ function codeFence(raw) {
   return fence + pad + raw + pad + fence;
 }
 
-/** Is this node a code block, or does it hold one? @param {any} n @returns {boolean} */
-const hasCode = (n) => n?.type === "codeBlock" || (n?.content ?? []).some(hasCode);
+/** Does this node pass `test`, or hold one that does? @param {any} n @param {(n: any) => boolean} test @returns {boolean} */
+function holds(n, test) {
+  return test(n) || (n?.content ?? []).some((/** @type {any} */ c) => holds(c, test));
+}
+
+/**
+ * The children both walks render. An expand title and a task state sit in attrs, so they become
+ * children here. A sign, not "[ ]": that would make a Thymer task among the user's own.
+ * @param {any} node @returns {any[]}
+ */
+function childrenOf(node) {
+  const content = node?.content ?? [];
+  if (node?.type === "taskItem") return [{ type: "text", text: node.attrs?.state === "DONE" ? "☑ " : "☐ " }, ...content];
+  if (node?.type !== "expand" && node?.type !== "nestedExpand") return content;
+  const title = String(node.attrs?.title ?? "").replace(/\s+/g, " ").trim(); // bold markers do not span lines
+  return title ? [{ type: "paragraph", content: [{ type: "text", text: title, marks: [{ type: "strong" }] }] }, ...content] : content;
+}
 
 /** Does this node hold any text descendant? The fallback rule turns on it. @param {any} n */
 function hasText(n) {
   if (!n || typeof n !== "object") return false;
   if (n.type === "text") return true;
-  return (n.content ?? []).some(hasText);
+  return childrenOf(n).some(hasText);
 }
 
 /**
  * The one walk: a single recursive pass with no dependency and no intermediate tree. Every row
  * of the design's node table has a case; anything else falls back to its text children, or
  * `[see Jira]` when it holds none.
- * @param {any} node @param {number} [depth] nesting so far
+ * @param {any} node @param {number} [depth] nesting so far @param {boolean} [tables] false: a table is a pointer
  * @returns {string[]} blocks
  */
-function renderNode(node, depth = 0) {
+function renderNode(node, depth = 0, tables = true) {
   if (depth > MAX_DEPTH) return ["[see Jira]"]; // each level re-indents everything below it (k8p)
   const attrs = node?.attrs ?? {};
   switch (node?.type) {
@@ -573,7 +660,7 @@ function renderNode(node, depth = 0) {
       for (const item of node.content ?? []) {
         if (item?.type !== "listItem") continue;
         // Physical lines: a block may itself be multi-line. No spread push: a huge code block would overflow the call stack (d7t).
-        const lines = (item.content ?? []).map((/** @type {any} */ c) => renderNode(c, depth + 1).join("\n")).join("\n").split("\n");
+        const lines = (item.content ?? []).map((/** @type {any} */ c) => renderNode(c, depth + 1, tables).join("\n")).join("\n").split("\n");
         // The importer pulls the next item into a fence on the marker line, so that line holds a
         // zero-width space instead (thymer-jira-kvt).
         if (lines[0] === "" && lines.length > 1) lines[0] = "\u200b";
@@ -605,8 +692,8 @@ function renderNode(node, depth = 0) {
       // Every line gets the marker, not just the first line of each multi-line block. A child that
       // holds code goes unmarked: the importer drops a fence behind ">" (thymer-jira-kvt).
       return [(node.content ?? []).flatMap((/** @type {any} */ child) => {
-        const md = renderNode(child, depth + 1).join("\n");
-        return hasCode(child) ? [md] : md.split("\n").map((line) => `> ${line}`);
+        const md = renderNode(child, depth + 1, tables).join("\n");
+        return holds(child, (n) => n?.type === "codeBlock") ? [md] : md.split("\n").map((line) => `> ${line}`);
       }).join("\n")];
     }
     case "mention":
@@ -617,13 +704,13 @@ function renderNode(node, depth = 0) {
     case "blockCard":
       return [blockText([node])]; // the one rendering of every inline node lives in inlineText (thymer-jira-a85)
     case "table":
-      return ["[table: see Jira]"];
+      return tables ? tableBlocks(node, depth) : ["[table: see Jira]"];
     case "media":
     case "mediaSingle":
       return ["[attachment: see Jira]"]; // once per mediaSingle: its children are never walked
     case "mediaGroup": {
       /** @type {string[]} */ const inner = [];
-      for (const child of node.content ?? []) for (const b of renderNode(child, depth + 1)) inner.push(b);
+      for (const child of node.content ?? []) for (const b of renderNode(child, depth + 1, tables)) inner.push(b);
       return [inner.join("\n")];
     }
     default: {
@@ -631,15 +718,96 @@ function renderNode(node, depth = 0) {
       // convert the content inline instead, keeping items whose children are bare text visible
       // (thymer-jira-2d6).
       if (node?.type === "text") return [blockText([node])];
-      if ((node?.content ?? []).some((/** @type {any} */ c) => c?.type === "text")) return [blockText(node.content)];
+      const content = childrenOf(node);
+      if (content.some((/** @type {any} */ c) => c?.type === "text")) return [blockText(content)];
       if (hasText(node)) {
         /** @type {string[]} */ const out = [];
-        for (const child of node.content ?? []) for (const b of renderNode(child, depth + 1)) out.push(b);
+        for (const child of content) for (const b of renderNode(child, depth + 1, tables)) out.push(b);
         return out;
       }
       return ["[see Jira]"];
     }
   }
+}
+
+/** The nodes that sit inside a text block, so a node that holds one is a text block. */
+const INLINE = new Set(["text", "hardBreak", "mention", "emoji", "status", "date", "inlineCard"]);
+
+/** The nodes that renderNode writes as bare syntax when they are empty. */
+const BARE = new Set(["heading", "codeBlock", "rule"]);
+
+/**
+ * The text blocks of one node in a table cell, without block syntax: an empty BARE node gives none.
+ * Any other node with nothing to walk into renders as renderNode writes it; media keeps its one pointer.
+ * @param {any} node @param {number} depth @returns {string[]}
+ */
+function cellBlocks(node, depth) {
+  const content = childrenOf(node);
+  if (!content.length && BARE.has(node?.type)) return [];
+  if (depth > MAX_DEPTH || !content.length || String(node.type).startsWith("media")) return renderNode(node, depth);
+  if (content.some((/** @type {any} */ c) => INLINE.has(c?.type))) return [inlineText(content, 0, true)];
+  return content.flatMap((/** @type {any} */ c) => cellBlocks(c, depth + 1));
+}
+
+/** One table cell as one line. @param {any} node @param {number} depth */
+function cellText(node, depth) {
+  const lines = (node?.content ?? []).flatMap((/** @type {any} */ c) => cellBlocks(c, depth + 1)).join("\n").split(/[\r\n]+/);
+  return lineSafe(lines.filter((/** @type {string} */ l) => l.trim()).join(" / "));
+}
+
+/** The GFM text of `rows`, the first one as the header; a short row gets empty cells. @param {string[][]} rows @param {number} width */
+function gfm(rows, width) {
+  const line = (/** @type {string[]} */ cells) => `| ${Array.from({ length: width }, (_, i) => cells[i] ?? "").join(" | ")} |`;
+  return [line(rows[0]), line(Array(width).fill("---")), ...rows.slice(1).map(line)].join("\n");
+}
+
+/**
+ * A GFM table, its first row as the header because Thymer always shades row one. A spanned column
+ * gets an empty cell, so the columns stay aligned. A note follows a table of more than TABLE_ROWS rows.
+ * @param {any} node @param {number} depth @returns {string[]}
+ */
+function tableBlocks(node, depth) {
+  const all = node.content ?? [];
+  /** @type {number[]} per column, the rows a rowspan above still covers */ const covered = [];
+  const rows = all.slice(0, TABLE_ROWS).map((/** @type {any} */ row) => {
+    /** @type {string[]} */ const out = [];
+    const pad = () => {
+      if (covered[out.length] > 0) covered[out.length]--;
+      out.push("");
+    };
+    for (const c of row?.content ?? []) {
+      while (covered[out.length] > 0) pad();
+      const span = (/** @type {unknown} */ n) => Math.min(Number(n) || 1, TABLE_ROWS); // a Jira value must not size a loop
+      for (let i = 0, cols = span(c?.attrs?.colspan); i < cols; i++) {
+        covered[out.length] = span(c?.attrs?.rowspan) - 1;
+        out.push(i ? "" : cellText(c, depth));
+      }
+    }
+    while (out.length < covered.length) pad();
+    return out;
+  });
+  const width = covered.length;
+  if (!width) return [];
+  const table = gfm(rows, width);
+  return all.length > TABLE_ROWS ? [table, TRUNCATED_NOTE] : [table];
+}
+
+/** The columns of a result table after its key column: every field of the level that fits a cell. @param {LevelFieldSets | undefined} fields @param {string} level */
+export const tableColumns = (fields, level) => levelFields(fields, level).filter((f) => f.id !== "description" && f.id !== "comment");
+
+/**
+ * The id of a result table's content, built from its inputs: an unchanged table costs no fetch and no
+ * render. shortcut: a renamed status or person shows once Jira changes `updated`, as in the ticket
+ * records; upgrade when users miss such a rename.
+ * @param {Field[]} columns @param {Array<[string, unknown]>} tickets each row's key and `updated`, in order @param {string} site
+ */
+export const tableSignature = (columns, tickets, site) => fnv1a(JSON.stringify(canonical([CONVERTER, normalizeSite(site), columns, tickets])));
+
+/** The result table of a query as GFM: a key that links to the ticket, then one cell per column. @param {Field[]} columns @param {any[]} issues at most TABLE_ROWS - 1 @param {string} site */
+export function resultTable(columns, issues, site) {
+  const cell = (/** @type {unknown} */ v) => lineSafe(fieldText(v, true));
+  const rows = issues.map((issue) => [`[${escapeMd(issue.key)}](${encodeTarget(browseUrl(site, issue.key))})`, ...columns.map((f) => cell(issue.fields?.[f.id]))]);
+  return gfm([["Key", ...columns.map((f) => cell(f.name))], ...rows], columns.length + 1);
 }
 
 /**
@@ -659,9 +827,11 @@ function styleOf(n) {
   return "";
 }
 
-/** One run of text in one style. @param {string} style from styleOf @param {string} raw the joined text of the run */
-function styled(style, raw) {
-  if (style === "code") return codeFence(raw); // unescaped inside code
+/** One run of text in one style. @param {string} style from styleOf @param {string} raw the joined text of the run @param {boolean} cell in a table cell */
+function styled(style, raw, cell) {
+  // Unescaped inside code. The importer splits a table row at each pipe, and inside code it reads
+  // 2k+1 backslashes before a pipe as k backslashes and the pipe.
+  if (style === "code") return codeFence(cell ? raw.replace(/(\\*)\|/g, "$1$1\\|") : raw);
   const s = escapeMd(raw);
   if (style.startsWith("link:")) return `[${s}](${encodeTarget(style.slice(5))})`;
   // Leading and trailing whitespace sits outside the markers: "**Note: **" never parses as
@@ -672,12 +842,12 @@ function styled(style, raw) {
   return s.slice(0, s.length - s.trimStart().length) + style + core + style + s.slice(s.trimEnd().length);
 }
 
-/** The inline content of one paragraph: text, breaks, mentions, dates and cards. @param {any} content */
-function inlineText(content, depth = 0) {
+/** The inline content of one paragraph: text, breaks, mentions, dates and cards. @param {any} content @returns {string} */
+function inlineText(content, depth = 0, cell = false) {
   /** @type {string[]} */ const out = [];
   // Neighbouring text nodes of one style form one run, so two runs' markers never touch (0mo).
   /** @type {{ style: string, raw: string } | null} */ let run = null;
-  const flush = () => { if (run) out.push(styled(run.style, run.raw)); run = null; };
+  const flush = () => { if (run) out.push(styled(run.style, run.raw, cell)); run = null; };
   for (const n of content ?? []) {
     if (n?.type === "text") {
       const style = styleOf(n);
@@ -690,7 +860,7 @@ function inlineText(content, depth = 0) {
       case "hardBreak": out.push("\n"); break;
       case "mention":
       case "emoji":
-      case "status": out.push(escapeMd(n.attrs?.text ?? "")); break;
+      case "status": out.push(escapeMd(n.attrs?.text || n.attrs?.shortName)); break; // only an emoji has a shortName
       case "date": {
         const d = new Date(Number(n.attrs?.timestamp));
         out.push(Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : "");
@@ -707,7 +877,7 @@ function inlineText(content, depth = 0) {
       default: {
         // Any other node inline: its text children, or the pointer when it has none.
         if (depth > MAX_DEPTH) out.push("[see Jira]"); // the block walk's depth limit, for nested inline nodes too (k8p)
-        else if (hasText(n)) out.push(inlineText(n.content, depth + 1));
+        else if (hasText(n)) out.push(inlineText(n.content, depth + 1, cell));
         else out.push("[see Jira]");
       }
     }
@@ -765,6 +935,22 @@ function openFence(md) {
   return open;
 }
 
+/** Is the last line of `md` a table row? Only a table starts a line with a pipe: text escapes it. @param {string} md */
+const endsInRow = (md) => md.slice(md.lastIndexOf("\n") + 1).startsWith("|");
+
+/**
+ * Cuts back to the last full table row within `max`, and before the table when no data row is left.
+ * @param {string} full @param {number} max
+ */
+function fullRows(full, max) {
+  const end = full[max] === "\n" ? max : Math.max(0, full.lastIndexOf("\n", max - 1));
+  const lines = full.slice(0, end).replace(/\n+$/, "").split("\n");
+  let first = lines.length;
+  while (first > 0 && lines[first - 1].startsWith("|")) first--;
+  if (lines.length - first < 3) lines.length = first; // a header and its delimiter alone say nothing
+  return lines.join("\n").replace(/\n+$/, "");
+}
+
 /** Cuts an over-long conversion so fence, newline and suffix all fit within the cap. @param {string} full @param {number} [cap] */
 function capMarkdown(full, cap = MD_CAP) {
   if (full.length <= cap) return full;
@@ -779,19 +965,22 @@ function capMarkdown(full, cap = MD_CAP) {
     // the cap's size), cut at the block boundary before it and add no close (by7.18).
     const n = cap - reserve - open.len - open.indent.length - 1;
     cut = n >= open.at + open.indent.length + open.len ? head(n) + "\n" + open.indent + "`".repeat(open.len) : head(open.at).replace(/\n+$/, "");
+  } else if (endsInRow(cut.replace(/\n+$/, ""))) {
+    cut = fullRows(full, cap - reserve - 1); // one less: the blank line before the note
   }
-  return cut ? `${cut}\n${TRUNCATED_NOTE}` : TRUNCATED_NOTE;
+  // A blank line ends a table before the note.
+  return cut ? `${cut}${endsInRow(cut) ? "\n\n" : "\n"}${TRUNCATED_NOTE}` : TRUNCATED_NOTE;
 }
 
 /**
  * One ADF tree to Markdown in a single walk. Null or invalid input is the empty string; the
  * output never exceeds 10,000 characters including a closing code fence and the truncation
- * note. @param {any} adf
+ * note. @param {any} adf @param {boolean} [tables] false: a table is a pointer
  */
-export function toMarkdown(adf) {
+export function toMarkdown(adf, tables = true) {
   if (!adf || typeof adf !== "object" || !Array.isArray(adf.content)) return "";
   /** @type {string[]} */ const blocks = [];
-  for (const node of adf.content) for (const block of renderNode(node)) if (block !== "") blocks.push(block);
+  for (const node of adf.content) for (const block of renderNode(node, 0, tables)) if (block !== "") blocks.push(block);
   return capMarkdown(blocks.join("\n\n"));
 }
 

@@ -122,10 +122,10 @@ var plugins = (() => {
   }
   __name(fieldsFor, "fieldsFor");
   var KEY = "[A-Z][A-Z0-9_]+-\\d+";
-  var KEY_RE = new RegExp(`(?<![A-Z0-9_-])(${KEY})(?![A-Z0-9_-])`, "g");
+  var KEY_RE = new RegExp(`(?<![\\p{Ll}\\p{Lu}0-9_-])(${KEY})(?![\\p{Ll}\\p{Lu}0-9_-])`, "gu");
   var BROWSE_RE = new RegExp(`^/browse/(${KEY})$`);
   var WHOLE_KEY_RE = new RegExp(`^${KEY}$`);
-  var TEXT_URL_RE = /[a-z][a-z0-9+.-]*:\/\/\S+/gi;
+  var TEXT_URL_RE = /(?<![a-z0-9+.-])[a-z0-9+.-]+:\/\/\S+/gi;
   var isIssueKey = /* @__PURE__ */ __name((k) => typeof k === "string" && WHOLE_KEY_RE.test(k), "isIssueKey");
   function urlKey(link, site) {
     const want = normalizeSite(site);
@@ -174,9 +174,14 @@ var plugins = (() => {
   }
   __name(keysOf, "keysOf");
   var parseJiraTime = /* @__PURE__ */ __name((s) => Date.parse(String(s ?? "").replace(/([+-]\d\d)(\d\d)$/, "$1:$2")), "parseJiraTime");
+  var jqlFormatters = /* @__PURE__ */ new Map();
   function formatJqlTime(epochMs, timeZone = "UTC") {
     const partsOf = /* @__PURE__ */ __name((tz) => {
-      const fmt = new Intl.DateTimeFormat("en-GB", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      let fmt = jqlFormatters.get(tz);
+      if (!fmt) {
+        fmt = new Intl.DateTimeFormat("en-GB", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+        jqlFormatters.set(tz, fmt);
+      }
       const p = {};
       for (const part of fmt.formatToParts(new Date(epochMs))) p[part.type] = part.value;
       return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
@@ -238,8 +243,9 @@ var plugins = (() => {
   }
   __name(fnv1a, "fnv1a");
   var str = /* @__PURE__ */ __name((v) => typeof v === "string" ? v : "", "str");
-  var setIdOf = /* @__PURE__ */ __name((list) => fnv1a(JSON.stringify(canonical(list))), "setIdOf");
-  function fieldText(value) {
+  var CONVERTER = 3;
+  var setIdOf = /* @__PURE__ */ __name((list) => fnv1a(JSON.stringify(canonical([CONVERTER, list]))), "setIdOf");
+  function fieldText(value, cell = false) {
     const text = /* @__PURE__ */ __name((v) => {
       if (v == null) return "";
       if (typeof v === "string") return escapeMd(v);
@@ -249,34 +255,39 @@ var plugins = (() => {
         /** @type {any} */
         v
       );
-      if (Array.isArray(o.content)) return toMarkdown(o);
-      return text(o.displayName ?? o.name ?? o.value);
+      if (Array.isArray(o.content)) return cell ? cellText(o, 0) : toMarkdown(o, false);
+      const link = o.outwardIssue ?? o.inwardIssue;
+      if (o.type && link) return [text(o.outwardIssue ? o.type.outward : o.type.inward), text(link.key)].filter(Boolean).join(" ");
+      const head = text(o.displayName ?? o.name ?? o.value ?? o.key ?? o.filename ?? o.votes ?? o.watchCount) || (o.percent != null ? `${text(o.percent)}%` : "") || timeText(o) || text(o.total);
+      return o.child ? [head, text(o.child)].filter(Boolean).join(" > ") : head;
     }, "text");
+    const timeText = /* @__PURE__ */ __name((o) => [[o.timeSpent, "spent"], [o.remainingEstimate, "left"], [o.originalEstimate, "estimated"]].map(([v, word]) => [text(v), word]).filter(([s]) => s).map(([s, word]) => `${s} ${word}`).join(", "), "timeText");
     return text(value).replace(/\s*[\r\n]+\s*/g, " ").trim();
   }
   __name(fieldText, "fieldText");
   var fieldsMd = /* @__PURE__ */ __name((list, issue) => list.filter((f) => !SPECIAL_IDS.has(f.id)).map((f) => lineSafe(`${fieldText(f.name)}: ${fieldText(issue?.fields?.[f.id])}`)).join("\n\n"), "fieldsMd");
+  var isNewForm = /* @__PURE__ */ __name((n) => ["table", "expand", "nestedExpand", "taskItem"].includes(n?.type) || n?.type === "emoji" && !n.attrs?.text, "isNewForm");
+  var partHash = /* @__PURE__ */ __name((value, docs) => fnv1a(JSON.stringify(canonical(docs.some((d) => holds(d, isNewForm)) ? [CONVERTER, value] : value))), "partHash");
   function owned(level, issue, list = levelFields(void 0, level)) {
     const f = issue?.fields ?? {};
     const has = /* @__PURE__ */ __name((id) => list.some((x) => x.id === id), "has");
-    const values = { summary: str(f.summary) };
-    const hashed = { summary: values.summary, fields: list.filter((x) => !SPECIAL_IDS.has(x.id)).map((x) => [x.id, x.name, fieldText(f[x.id])]) };
+    const summary = str(f.summary);
+    const hashed = { summary, fields: list.filter((x) => !SPECIAL_IDS.has(x.id)).map((x) => [x.id, x.name, fieldText(f[x.id])]) };
     const parts = {};
     if (has("description")) {
       const description = f.description ?? null;
       hashed.description = description;
-      parts.description = fnv1a(JSON.stringify(canonical(description)));
+      parts.description = partHash(description, [description]);
     }
     if (has("comment")) {
       const comments = Array.isArray(f.comment?.comments) ? f.comment.comments : null;
-      values.comments = comments;
       const commentPart = { comments };
       if (comments && f.comment.total > comments.length) commentPart.commentTotal = f.comment.total;
       Object.assign(hashed, commentPart);
-      parts.comments = fnv1a(JSON.stringify(canonical(commentPart)));
+      parts.comments = partHash(commentPart, (comments ?? []).map((c) => c?.body));
     }
     const hash = fnv1a(JSON.stringify(canonical(hashed)));
-    return { hash, parts, stamp: [hash, parts.description ?? "", parts.comments ?? "", level, setIdOf(list)].join(" "), values };
+    return { hash, parts, stamp: [hash, parts.description ?? "", parts.comments ?? "", level, setIdOf(list)].join(" "), summary };
   }
   __name(owned, "owned");
   function readStamp(text) {
@@ -308,7 +319,8 @@ var plugins = (() => {
       id: typeof t.id === "string" && t.id ? t.id : `target-${i}`,
       jql: typeof t.jql === "string" ? t.jql : "",
       level: QUERY_LEVELS.includes(t.level) ? t.level : "default",
-      note: typeof t.note === "string" ? t.note : ""
+      note: typeof t.note === "string" ? t.note : "",
+      form: t.form === "table" ? "table" : "list"
     };
   }
   __name(makeTarget, "makeTarget");
@@ -328,7 +340,7 @@ var plugins = (() => {
     for (const issue of issues) {
       const row = byKey.get(issue.key);
       const own = owned(level, issue, levelFields(fields, level));
-      const redoPart = /* @__PURE__ */ __name((p) => !row?.parts?.[p] || row.parts[p] !== own.parts[p], "redoPart");
+      const redoPart = /* @__PURE__ */ __name((p) => row?.parts?.[p] !== own.parts[p], "redoPart");
       const redo = { description: redoPart("description"), comments: redoPart("comments") };
       if (!row) out.push({ key: issue.key, action: "create", issue, owned: own, redo });
       else out.push({ key: issue.key, action: row.hash === own.hash && !stale(row, level, fields) ? "skip" : "update", issue, owned: own, redo });
@@ -341,6 +353,33 @@ var plugins = (() => {
   }
   __name(browseUrl, "browseUrl");
   var resultSegments = /* @__PURE__ */ __name(({ title, url }) => [{ type: "linkobj", text: { link: url, title } }], "resultSegments");
+  var COPIED_RE = /\[((?:[^[\]]|\[[^[\]]*\])*)\]\($/;
+  function copiedLinks(segments, site, has = () => true) {
+    const out = [...segments];
+    for (let i = 0; i + 1 < out.length; i++) {
+      const { type, text } = out[i];
+      const next = out[i + 1];
+      if (type !== "text" || typeof text !== "string" || next.type !== "link" || typeof next.text !== "string") continue;
+      const open = COPIED_RE.exec(text);
+      const close = next.text.indexOf(")");
+      if (!open || close < 0) continue;
+      const url = next.text.slice(0, close);
+      const [m] = urlKey(url, site);
+      if (!m || !keysOf({ type: "text", text: open[1] }, site).some((k) => k.key === m.key) || !has(m.key)) continue;
+      const head = open.index ? [{ type: "text", text: text.slice(0, open.index) }] : [];
+      let rest = next.text.slice(close + 1);
+      let used = 2;
+      const after = out[i + 2];
+      if (rest && after?.type === "text" && typeof after.text === "string") {
+        rest += after.text;
+        used = 3;
+      }
+      out.splice(i, used, ...head, { type: "link", text: url }, ...rest ? [{ type: "text", text: rest }] : []);
+      i += head.length;
+    }
+    return out;
+  }
+  __name(copiedLinks, "copiedLinks");
   function linkify(segments, site, template, issues) {
     const out = [];
     const converted = /* @__PURE__ */ new Map();
@@ -349,7 +388,7 @@ var plugins = (() => {
       out.push({ type: "linkobj", text: { link: browseUrl(site, key), title } });
       converted.set(key, title);
     }, "pushLink");
-    for (const seg of segments) {
+    for (const seg of copiedLinks(segments, site, (key) => issues.has(key))) {
       if (seg.type === "link") {
         const [m] = keysOf(seg, site);
         const issue = m ? issues.get(m.key) : void 0;
@@ -382,13 +421,14 @@ var plugins = (() => {
   __name(linkify, "linkify");
   var MD_CAP = 1e4;
   var MAX_DEPTH = 30;
+  var TABLE_ROWS = 200;
   var TRUNCATED_NOTE = "\u2026 [truncated, see Jira]";
   var OMITTED_ROOM = 80;
   var ESCAPE_RE = /[\\`*_[\]<>#|~]/g;
   var escapeMd = /* @__PURE__ */ __name((s) => String(s ?? "").replace(ESCAPE_RE, "\\$&").replace(/!$/, "\\!"), "escapeMd");
   var isHttpUrl = /* @__PURE__ */ __name((u) => /^https?:\/\//i.test(String(u ?? "").trim()), "isHttpUrl");
   var encodeTarget = /* @__PURE__ */ __name((u) => String(u).trim().replace(
-    /[\s<>()]/g,
+    /[\s<>()|]/g,
     /** @param {string} c */
     (c) => c === "(" ? "%28" : c === ")" ? "%29" : encodeURIComponent(c)
   ), "encodeTarget");
@@ -400,14 +440,25 @@ var plugins = (() => {
     return fence + pad + raw + pad + fence;
   }
   __name(codeFence, "codeFence");
-  var hasCode = /* @__PURE__ */ __name((n) => n?.type === "codeBlock" || (n?.content ?? []).some(hasCode), "hasCode");
+  function holds(n, test) {
+    return test(n) || (n?.content ?? []).some((c) => holds(c, test));
+  }
+  __name(holds, "holds");
+  function childrenOf(node) {
+    const content = node?.content ?? [];
+    if (node?.type === "taskItem") return [{ type: "text", text: node.attrs?.state === "DONE" ? "\u2611 " : "\u2610 " }, ...content];
+    if (node?.type !== "expand" && node?.type !== "nestedExpand") return content;
+    const title = String(node.attrs?.title ?? "").replace(/\s+/g, " ").trim();
+    return title ? [{ type: "paragraph", content: [{ type: "text", text: title, marks: [{ type: "strong" }] }] }, ...content] : content;
+  }
+  __name(childrenOf, "childrenOf");
   function hasText(n) {
     if (!n || typeof n !== "object") return false;
     if (n.type === "text") return true;
-    return (n.content ?? []).some(hasText);
+    return childrenOf(n).some(hasText);
   }
   __name(hasText, "hasText");
-  function renderNode(node, depth = 0) {
+  function renderNode(node, depth = 0, tables = true) {
     if (depth > MAX_DEPTH) return ["[see Jira]"];
     const attrs = node?.attrs ?? {};
     switch (node?.type) {
@@ -425,7 +476,7 @@ var plugins = (() => {
         const out = [];
         for (const item of node.content ?? []) {
           if (item?.type !== "listItem") continue;
-          const lines = (item.content ?? []).map((c) => renderNode(c, depth + 1).join("\n")).join("\n").split("\n");
+          const lines = (item.content ?? []).map((c) => renderNode(c, depth + 1, tables).join("\n")).join("\n").split("\n");
           if (lines[0] === "" && lines.length > 1) lines[0] = "\u200B";
           else if (lines[0].startsWith("```")) lines.unshift("\u200B");
           for (let i = 1; i < lines.length; i++) lines[i] = "  " + lines[i];
@@ -448,8 +499,8 @@ var plugins = (() => {
       }
       case "blockquote": {
         return [(node.content ?? []).flatMap((child) => {
-          const md = renderNode(child, depth + 1).join("\n");
-          return hasCode(child) ? [md] : md.split("\n").map((line) => `> ${line}`);
+          const md = renderNode(child, depth + 1, tables).join("\n");
+          return holds(child, (n) => n?.type === "codeBlock") ? [md] : md.split("\n").map((line) => `> ${line}`);
         }).join("\n")];
       }
       case "mention":
@@ -461,22 +512,23 @@ var plugins = (() => {
         return [blockText([node])];
       // the one rendering of every inline node lives in inlineText (thymer-jira-a85)
       case "table":
-        return ["[table: see Jira]"];
+        return tables ? tableBlocks(node, depth) : ["[table: see Jira]"];
       case "media":
       case "mediaSingle":
         return ["[attachment: see Jira]"];
       // once per mediaSingle: its children are never walked
       case "mediaGroup": {
         const inner = [];
-        for (const child of node.content ?? []) for (const b of renderNode(child, depth + 1)) inner.push(b);
+        for (const child of node.content ?? []) for (const b of renderNode(child, depth + 1, tables)) inner.push(b);
         return [inner.join("\n")];
       }
       default: {
         if (node?.type === "text") return [blockText([node])];
-        if ((node?.content ?? []).some((c) => c?.type === "text")) return [blockText(node.content)];
+        const content = childrenOf(node);
+        if (content.some((c) => c?.type === "text")) return [blockText(content)];
         if (hasText(node)) {
           const out = [];
-          for (const child of node.content ?? []) for (const b of renderNode(child, depth + 1)) out.push(b);
+          for (const child of content) for (const b of renderNode(child, depth + 1, tables)) out.push(b);
           return out;
         }
         return ["[see Jira]"];
@@ -484,6 +536,60 @@ var plugins = (() => {
     }
   }
   __name(renderNode, "renderNode");
+  var INLINE = /* @__PURE__ */ new Set(["text", "hardBreak", "mention", "emoji", "status", "date", "inlineCard"]);
+  var BARE = /* @__PURE__ */ new Set(["heading", "codeBlock", "rule"]);
+  function cellBlocks(node, depth) {
+    const content = childrenOf(node);
+    if (!content.length && BARE.has(node?.type)) return [];
+    if (depth > MAX_DEPTH || !content.length || String(node.type).startsWith("media")) return renderNode(node, depth);
+    if (content.some((c) => INLINE.has(c?.type))) return [inlineText(content, 0, true)];
+    return content.flatMap((c) => cellBlocks(c, depth + 1));
+  }
+  __name(cellBlocks, "cellBlocks");
+  function cellText(node, depth) {
+    const lines = (node?.content ?? []).flatMap((c) => cellBlocks(c, depth + 1)).join("\n").split(/[\r\n]+/);
+    return lineSafe(lines.filter((l) => l.trim()).join(" / "));
+  }
+  __name(cellText, "cellText");
+  function gfm(rows, width) {
+    const line = /* @__PURE__ */ __name((cells) => `| ${Array.from({ length: width }, (_, i) => cells[i] ?? "").join(" | ")} |`, "line");
+    return [line(rows[0]), line(Array(width).fill("---")), ...rows.slice(1).map(line)].join("\n");
+  }
+  __name(gfm, "gfm");
+  function tableBlocks(node, depth) {
+    const all = node.content ?? [];
+    const covered = [];
+    const rows = all.slice(0, TABLE_ROWS).map((row) => {
+      const out = [];
+      const pad = /* @__PURE__ */ __name(() => {
+        if (covered[out.length] > 0) covered[out.length]--;
+        out.push("");
+      }, "pad");
+      for (const c of row?.content ?? []) {
+        while (covered[out.length] > 0) pad();
+        const span = /* @__PURE__ */ __name((n) => Math.min(Number(n) || 1, TABLE_ROWS), "span");
+        for (let i = 0, cols = span(c?.attrs?.colspan); i < cols; i++) {
+          covered[out.length] = span(c?.attrs?.rowspan) - 1;
+          out.push(i ? "" : cellText(c, depth));
+        }
+      }
+      while (out.length < covered.length) pad();
+      return out;
+    });
+    const width = covered.length;
+    if (!width) return [];
+    const table = gfm(rows, width);
+    return all.length > TABLE_ROWS ? [table, TRUNCATED_NOTE] : [table];
+  }
+  __name(tableBlocks, "tableBlocks");
+  var tableColumns = /* @__PURE__ */ __name((fields, level) => levelFields(fields, level).filter((f) => f.id !== "description" && f.id !== "comment"), "tableColumns");
+  var tableSignature = /* @__PURE__ */ __name((columns, tickets, site) => fnv1a(JSON.stringify(canonical([CONVERTER, normalizeSite(site), columns, tickets]))), "tableSignature");
+  function resultTable(columns, issues, site) {
+    const cell = /* @__PURE__ */ __name((v) => lineSafe(fieldText(v, true)), "cell");
+    const rows = issues.map((issue) => [`[${escapeMd(issue.key)}](${encodeTarget(browseUrl(site, issue.key))})`, ...columns.map((f) => cell(issue.fields?.[f.id]))]);
+    return gfm([["Key", ...columns.map((f) => cell(f.name))], ...rows], columns.length + 1);
+  }
+  __name(resultTable, "resultTable");
   function styleOf(n) {
     const marks = Array.isArray(n.marks) ? n.marks : [];
     const has = /* @__PURE__ */ __name((t) => marks.some((m) => m?.type === t), "has");
@@ -495,8 +601,8 @@ var plugins = (() => {
     return "";
   }
   __name(styleOf, "styleOf");
-  function styled(style, raw) {
-    if (style === "code") return codeFence(raw);
+  function styled(style, raw, cell) {
+    if (style === "code") return codeFence(cell ? raw.replace(/(\\*)\|/g, "$1$1\\|") : raw);
     const s = escapeMd(raw);
     if (style.startsWith("link:")) return `[${s}](${encodeTarget(style.slice(5))})`;
     const core = s.trim();
@@ -504,11 +610,11 @@ var plugins = (() => {
     return s.slice(0, s.length - s.trimStart().length) + style + core + style + s.slice(s.trimEnd().length);
   }
   __name(styled, "styled");
-  function inlineText(content, depth = 0) {
+  function inlineText(content, depth = 0, cell = false) {
     const out = [];
     let run = null;
     const flush = /* @__PURE__ */ __name(() => {
-      if (run) out.push(styled(run.style, run.raw));
+      if (run) out.push(styled(run.style, run.raw, cell));
       run = null;
     }, "flush");
     for (const n of content ?? []) {
@@ -529,8 +635,9 @@ var plugins = (() => {
         case "mention":
         case "emoji":
         case "status":
-          out.push(escapeMd(n.attrs?.text ?? ""));
+          out.push(escapeMd(n.attrs?.text || n.attrs?.shortName));
           break;
+        // only an emoji has a shortName
         case "date": {
           const d = new Date(Number(n.attrs?.timestamp));
           out.push(Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : "");
@@ -544,7 +651,7 @@ var plugins = (() => {
         }
         default: {
           if (depth > MAX_DEPTH) out.push("[see Jira]");
-          else if (hasText(n)) out.push(inlineText(n.content, depth + 1));
+          else if (hasText(n)) out.push(inlineText(n.content, depth + 1, cell));
           else out.push("[see Jira]");
         }
       }
@@ -578,6 +685,16 @@ var plugins = (() => {
     return open;
   }
   __name(openFence, "openFence");
+  var endsInRow = /* @__PURE__ */ __name((md) => md.slice(md.lastIndexOf("\n") + 1).startsWith("|"), "endsInRow");
+  function fullRows(full, max) {
+    const end = full[max] === "\n" ? max : Math.max(0, full.lastIndexOf("\n", max - 1));
+    const lines = full.slice(0, end).replace(/\n+$/, "").split("\n");
+    let first = lines.length;
+    while (first > 0 && lines[first - 1].startsWith("|")) first--;
+    if (lines.length - first < 3) lines.length = first;
+    return lines.join("\n").replace(/\n+$/, "");
+  }
+  __name(fullRows, "fullRows");
   function capMarkdown(full, cap = MD_CAP) {
     if (full.length <= cap) return full;
     const reserve = TRUNCATED_NOTE.length + 1;
@@ -587,15 +704,16 @@ var plugins = (() => {
     if (open) {
       const n = cap - reserve - open.len - open.indent.length - 1;
       cut = n >= open.at + open.indent.length + open.len ? head(n) + "\n" + open.indent + "`".repeat(open.len) : head(open.at).replace(/\n+$/, "");
+    } else if (endsInRow(cut.replace(/\n+$/, ""))) {
+      cut = fullRows(full, cap - reserve - 1);
     }
-    return cut ? `${cut}
-${TRUNCATED_NOTE}` : TRUNCATED_NOTE;
+    return cut ? `${cut}${endsInRow(cut) ? "\n\n" : "\n"}${TRUNCATED_NOTE}` : TRUNCATED_NOTE;
   }
   __name(capMarkdown, "capMarkdown");
-  function toMarkdown(adf) {
+  function toMarkdown(adf, tables = true) {
     if (!adf || typeof adf !== "object" || !Array.isArray(adf.content)) return "";
     const blocks = [];
-    for (const node of adf.content) for (const block of renderNode(node)) if (block !== "") blocks.push(block);
+    for (const node of adf.content) for (const block of renderNode(node, 0, tables)) if (block !== "") blocks.push(block);
     return capMarkdown(blocks.join("\n\n"));
   }
   __name(toMarkdown, "toMarkdown");
@@ -665,6 +783,19 @@ _${omitted} older comment${omitted === 1 ? " is" : "s are"} not shown; see Jira.
     return cloudId !== void 0 && (cloudId ?? "") !== (stored.cloudId ?? "");
   }
   __name(identityChanged, "identityChanged");
+  function sessionAuth(session, auth = readAuth()) {
+    const used = session.auth;
+    if (!auth) return auth;
+    if (used && identityChanged(auth, normalizeSite(used.site), used.token, used.cloudId)) {
+      session.timeZone = null;
+      session.issueCache.clear();
+      session.notFound.clear();
+      session.authHalt = false;
+    }
+    session.auth = auth;
+    return auth;
+  }
+  __name(sessionAuth, "sessionAuth");
   var CLEARED_MSG = "Token cleared on this device.";
 
   // src/jira.js
@@ -892,20 +1023,24 @@ ${token}`;
     return el;
   }
   __name(h, "h");
-  var levelOptions = /* @__PURE__ */ __name((levels = LEVELS) => levels.map((l) => (
-    /** @type {[string, string]} */
-    [l, l]
-  )), "levelOptions");
   function cloudIdToSave(stored, site, typed, openCloudId) {
     const sameSite = stored !== null && normalizeSite(stored.site) === site;
     return sameSite ? typed || stored?.cloudId || "" : typed !== openCloudId ? typed : "";
   }
   __name(cloudIdToSave, "cloudIdToSave");
-  function resolveFieldEntries(text, known) {
+  function siteHost(typed) {
+    const host = normalizeSite(typed);
+    return host.includes(".") ? host : "";
+  }
+  __name(siteHost, "siteHost");
+  var NOT_HOST_MSG = "The site is not a host name. Enter it like example.atlassian.net.";
+  function resolveFieldEntries(text, known, stored = []) {
     const list = [];
     const warnings = [];
+    const lower = /* @__PURE__ */ __name((s) => s.toLowerCase(), "lower");
     for (const entry of entriesOf(text)) {
-      const hit = known.find((f) => f.id === entry) ?? known.find((f) => f.name.toLowerCase() === entry.toLowerCase());
+      const kept = stored.find((f) => known.some((k) => k.id === f.id) && !list.some((x) => x.id === f.id) && lower(f.name) === lower(entry));
+      const hit = known.find((f) => f.id === entry) ?? (kept && known.find((f) => f.id === kept.id)) ?? known.find((f) => lower(f.name) === lower(entry));
       if (hit) list.push({ id: hit.id, name: hit.name });
       else if (/^customfield_\d+$/.test(entry)) {
         list.push({ id: entry, name: entry });
@@ -916,19 +1051,27 @@ ${token}`;
   }
   __name(resolveFieldEntries, "resolveFieldEntries");
   var entriesOf = /* @__PURE__ */ __name((text) => text.split(",").map((e) => e.trim()).filter(Boolean), "entriesOf");
-  function resetIdentity(session, stored, site, token, cloudId) {
-    if (!identityChanged(stored, site, token, cloudId)) return;
-    session.timeZone = null;
-    session.issueCache.clear();
-    session.notFound.clear();
-  }
-  __name(resetIdentity, "resetIdentity");
+  var plainSettings = /* @__PURE__ */ __name((c) => JSON.stringify([c.site, c.template, c.level, c.fields]), "plainSettings");
+  var SAMPLE_ISSUE = {
+    key: "DEMO-123",
+    fields: {
+      summary: "Fix the login bug",
+      status: { name: "In Progress", statusCategory: { name: "In Progress" } },
+      assignee: { displayName: "Dee" },
+      reporter: { displayName: "Sam" },
+      priority: { name: "High" },
+      issuetype: { name: "Bug" },
+      resolution: { name: "Done" },
+      fixVersions: [{ name: "1.0" }]
+    }
+  };
   async function openSettings(owner, panel, session) {
     const root = panel.getElement();
     if (!root) return;
     panel.setTitle("Jira");
     const auth = readAuth();
-    const base = owner.cfg();
+    const base = owner.stored();
+    let baseline = plainSettings(base);
     const cfg = { ...base, targets: base.targets.map((t) => ({ ...t })) };
     const field = /* @__PURE__ */ __name((label, input2) => h("label", { style: "display:block;margin:8px 0" }, `${label} `, input2), "field");
     const input = /* @__PURE__ */ __name((props, on) => {
@@ -942,7 +1085,7 @@ ${token}`;
     const select = /* @__PURE__ */ __name((options, value, on, label) => {
       const el = (
         /** @type {HTMLSelectElement} */
-        h("select", { ariaLabel: label }, ...options.map(([v, t]) => h("option", { value: v, textContent: t, selected: v === value })))
+        h("select", { ariaLabel: label }, ...options.map((v) => h("option", { value: v, textContent: v, selected: v === value })))
       );
       el.onchange = () => on(el.value);
       return el;
@@ -967,17 +1110,17 @@ ${token}`;
       clearButton.hidden = !now;
     }, "showStored");
     const templateInput = input({ type: "text", value: cfg.template, ariaLabel: "Template" }, () => drawPreview());
-    const preview = h("p", { style: "margin:2px 0 8px 76px;color:#888" });
-    let level = LEVELS.includes(cfg.level) ? cfg.level : "minimal";
-    const levelSelect = select(levelOptions(), level, (v) => level = /** @type {Level} */
+    const preview = h("p", { style: "margin:2px 0 8px 76px;opacity:.8" });
+    let level = cfg.level;
+    const levelSelect = select(LEVELS, level, (v) => level = /** @type {Level} */
     v, "Default level");
     const storedFields = base.fields ?? DEFAULT_FIELDS;
     const openText = Object.fromEntries(LEVELS.map((l) => [l, storedFields[
       /** @type {Level} */
       l
-    ].map((f) => f.name).join(", ")]));
+    ].map((f) => f.name.includes(",") ? f.id : f.name).join(", ")]));
     const fieldInputs = Object.fromEntries(LEVELS.map((l) => [l, input({ type: "text", value: openText[l], placeholder: "Jira field names or ids, comma-separated", ariaLabel: `Fields ${l}` }, () => drawFieldPreview())]));
-    const fieldPreview = h("p", { style: "margin:2px 0 8px 0;color:#888;white-space:pre-line" });
+    const fieldPreview = h("p", { style: "margin:2px 0 8px 0;opacity:.8;white-space:pre-line" });
     const drawFieldPreview = /* @__PURE__ */ __name(() => {
       const lines = [];
       let upTo = [];
@@ -989,38 +1132,51 @@ ${token}`;
     }, "drawFieldPreview");
     drawFieldPreview();
     const targets = cfg.targets;
-    const openIds = new Set(targets.map((t) => t.id));
+    const openTargets = new Map(base.targets.map((t) => [t.id, JSON.stringify(t)]));
     const rowsBox = h("div");
+    let removeButtons = [];
     const drawRows = /* @__PURE__ */ __name(() => {
+      removeButtons = [];
       rowsBox.replaceChildren(...targets.map((t, i) => {
+        const note = h("span", { textContent: t.note ? owner.noteName(t.note) || "Missing note" : "No note chosen" });
+        const remove = h("button", { textContent: "Remove", onclick: /* @__PURE__ */ __name(() => {
+          targets.splice(i, 1);
+          drawRows();
+          (removeButtons[i] ?? addButton).focus();
+        }, "onclick") });
+        removeButtons.push(remove);
         return h(
           "div",
-          { style: "margin:6px 0;padding:6px;border:1px solid #8884" },
+          { role: "group", ariaLabel: `Query ${i + 1}`, style: "margin:6px 0;padding:6px;border:1px solid color-mix(in srgb, currentColor 25%, transparent)" },
           field("JQL", input({ type: "text", value: t.jql, placeholder: "project = DEMO AND updated >= ...", ariaLabel: "JQL" }, (v) => t.jql = v)),
-          field("Level", select(levelOptions(QUERY_LEVELS), t.level, (v) => t.level = /** @type {Target["level"]} */
-          v, "Target level")),
-          field("Note", h("span", { ariaLabel: "Result note", textContent: t.note ? owner.noteName(t.note) || "Missing note" : "No note chosen" })),
+          field("Level", select(QUERY_LEVELS, t.level, (v) => t.level = /** @type {Target["level"]} */
+          v, "Query level")),
+          field("Note", note),
+          field("Form", h("span", { textContent: t.form })),
           h("button", { textContent: "Use the open note", onclick: /* @__PURE__ */ __name(() => {
             const guid = owner.openNote();
             if (!guid) return say("There is no open note: open the note for this query, then reopen Settings.");
             t.note = guid;
-            drawRows();
+            const name = owner.noteName(guid);
+            note.textContent = name || "Missing note";
+            say(name ? `The query will use the note ${name}. Select Save to finish.` : "The query will use the open note. Select Save to finish.", "keep");
           }, "onclick") }),
-          h("button", { textContent: "Remove", onclick: /* @__PURE__ */ __name(() => {
-            targets.splice(i, 1);
-            drawRows();
-          }, "onclick") })
+          remove
         );
       }));
     }, "drawRows");
     drawRows();
+    const addButton = h("button", { textContent: "Add query", onclick: /* @__PURE__ */ __name(() => {
+      targets.push(makeTarget({ id: crypto.randomUUID() }, targets.length));
+      drawRows();
+    }, "onclick") });
     const status = h("p", { role: "status", style: "margin:8px 0" });
     const say = /* @__PURE__ */ __name((text, tone) => {
       status.textContent = text;
       owner.setStatus(text, tone);
     }, "say");
     const drawPreview = /* @__PURE__ */ __name(() => {
-      preview.textContent = session.lastIssue ? render(templateInput.value, session.lastIssue) : "(a preview appears here once a ticket has been synced)";
+      preview.textContent = session.lastIssue ? render(templateInput.value, session.lastIssue) : `Example: ${render(templateInput.value, SAMPLE_ISSUE)}`;
     }, "drawPreview");
     drawPreview();
     let busy = false;
@@ -1032,34 +1188,35 @@ ${token}`;
       btn.onclick = () => void (async () => {
         if (busy) return;
         busy = true;
-        btn.disabled = true;
+        btn.ariaDisabled = "true";
         btn.textContent = busyLabel;
         try {
           await fn();
         } finally {
           busy = false;
-          btn.disabled = false;
+          btn.ariaDisabled = null;
           btn.textContent = label;
         }
       })();
       return btn;
     }, "action");
     const testButton = action("Test connection", "Testing\u2026", async () => {
-      const site = normalizeSite(siteInput.value);
+      const site = siteHost(siteInput.value);
       const stored = readAuth();
       const since = clearCount();
       const tok = tokenInput.value.trim() || stored?.token || "";
-      if (!site || !tok) return say("Enter the site and a token first.");
+      if (!siteInput.value.trim() || !tok) return say("Enter the site and a token first.");
+      if (!site) return say(NOT_HOST_MSG);
       try {
         const jira = await owner.buildJira({ site, token: tok, cloudId: cloudIdToSave(stored, site, cloudIdInput.value.trim(), openCloudId) || void 0 });
         const me = await jira.me();
         if (!replaceAuth(stored, { site, token: tok, cloudId: jira.cloudId }, since)) return say("The stored token changed during the test; nothing was stored.");
-        resetIdentity(session, stored, site, tok, jira.cloudId);
         session.authHalt = false;
         showStored();
-        say(`Connected as ${me?.displayName || me?.accountId || "unknown account"}.`, "ok");
+        const next = normalizeSite(owner.stored().site) === site ? "" : ` Links will open https://${site}. Select Save to finish.`;
+        say(`Connected as ${me.displayName || me.accountId}.${next}`, "ok");
       } catch (e) {
-        if (e instanceof JiraError && e.kind === "cloud-id") say("Could not find the cloud ID automatically \u2014 paste it into the Cloud ID field, then test again.");
+        if (e instanceof JiraError && e.kind === "cloud-id") say(`Thymer could not look up the cloud ID. Open https://${site}/_edge/tenant_info in a browser, copy the cloudId value into Cloud ID, then select Test connection again.`);
         else say(owner.describe(e));
       }
     });
@@ -1072,24 +1229,19 @@ ${token}`;
           clearAuth();
           tokenInput.value = "";
           showStored();
+          tokenInput.focus();
           say(CLEARED_MSG, "ok");
         }, "onclick")
       })
     );
     const saveButton = action("Save", "Saving\u2026", async () => {
-      const site = normalizeSite(siteInput.value);
-      if (!site) return say("Enter the site first.");
+      const site = siteHost(siteInput.value);
+      if (!site) return say(siteInput.value.trim() ? NOT_HOST_MSG : "Enter the site first.");
       const stored = readAuth();
+      const since = clearCount();
       const newToken = tokenInput.value.trim();
       const tok = newToken || stored?.token || "";
       if (!tok) return say("Enter the API token to save.");
-      const kept = [...targets, ...owner.storedTargets().filter((t) => !openIds.has(t.id))].filter((t) => t.jql.trim() || t.note);
-      if (kept.some((t) => !t.jql.trim() || !t.note)) return say("A target is missing its JQL query or its note \u2014 complete it or press Remove before saving.");
-      const seenNotes = /* @__PURE__ */ new Set();
-      for (const t of kept) {
-        if (seenNotes.has(t.note)) return say("Two sync targets share one note \u2014 give each target its own note before saving.");
-        seenNotes.add(t.note);
-      }
       const cloudId = cloudIdToSave(stored, site, cloudIdInput.value.trim(), openCloudId);
       const fields = { ...storedFields };
       const fieldWarnings = [];
@@ -1102,7 +1254,15 @@ ${token}`;
           return say(owner.describe(e));
         }
         for (const l of changed) {
-          const got = resolveFieldEntries(fieldInputs[l].value, known);
+          const own = storedFields[
+            /** @type {Level} */
+            l
+          ];
+          const others = LEVELS.filter((o) => o !== l).flatMap((o) => storedFields[
+            /** @type {Level} */
+            o
+          ]);
+          const got = resolveFieldEntries(fieldInputs[l].value, known, [...own, ...others]);
           if ("refused" in got) return say(`"${got.refused}" is not a Jira field of this site (level ${l}); use a field name or id from Jira.`);
           fields[
             /** @type {Level} */
@@ -1111,8 +1271,19 @@ ${token}`;
           fieldWarnings.push(...got.warnings);
         }
       }
+      const current = owner.stored();
+      if (plainSettings(current) !== baseline) return say("The settings were changed in another panel or on another device. Reopen Settings, then make your change again.");
+      const live2 = current.targets;
+      const rows = targets.map((t) => JSON.stringify(t) === openTargets.get(t.id) && live2.find((s) => s.id === t.id) || t);
+      const kept = [...rows, ...live2.filter((t) => !openTargets.has(t.id) && !targets.some((r) => r.id === t.id))].filter((t) => t.jql.trim() || t.note);
+      if (kept.some((t) => !t.jql.trim() || !t.note)) return say("A query is missing its JQL or its note \u2014 complete it or select Remove before saving.");
+      const seenNotes = /* @__PURE__ */ new Set();
+      for (const t of kept) {
+        if (seenNotes.has(t.note)) return say("Two queries share one note \u2014 give each query its own note before saving.");
+        seenNotes.add(t.note);
+      }
       try {
-        writeAuth({ site, token: tok, cloudId });
+        if (!replaceAuth(stored, { site, token: tok, cloudId }, since)) return say("The stored token changed during the save; nothing was saved.");
       } catch {
         return say("The token was not stored on this device; nothing was saved.");
       }
@@ -1124,8 +1295,10 @@ ${token}`;
         }
       }, "restoreAuth");
       let okSaved;
+      const shown = new Map(targets.map((t) => [t.id, JSON.stringify(t)]));
+      const sent = kept.map((t) => ({ ...t }));
       try {
-        okSaved = await owner.saveSettings({ site, template: templateInput.value, level, targets: kept, fields });
+        okSaved = await owner.saveSettings({ site, template: templateInput.value, level, targets: sent, fields });
       } catch (e) {
         restoreAuth();
         return say(owner.describe(e));
@@ -1135,11 +1308,27 @@ ${token}`;
         return say("Thymer refused to save the configuration; the settings stay as they were. A note emptied by this Save fills again with the next round, or with Jira: Refresh now.");
       }
       showStored();
-      resetIdentity(session, stored, site, tok, cloudId);
-      if (newToken) session.authHalt = false;
+      baseline = plainSettings(owner.stored());
+      let changedRows = false;
+      for (const s of sent) {
+        const i = targets.findIndex((t) => t.id === s.id);
+        const now2 = JSON.stringify(s);
+        if (!shown.has(s.id)) {
+          targets.push({ ...s });
+          changedRows = true;
+        } else if (now2 !== shown.get(s.id) && i >= 0 && JSON.stringify(targets[i]) === shown.get(s.id)) {
+          targets[i] = { ...s };
+          changedRows = true;
+        }
+        openTargets.set(s.id, now2);
+      }
+      if (changedRows) drawRows();
       const unk = unknownTokens(templateInput.value);
-      const warnings = [...unk.length ? [`${unk.join(", ")} is not a known token and renders as itself.`] : [], ...fieldWarnings];
-      say(warnings.length ? `Saved. Warning: ${warnings.join(" ")}` : "Settings saved.", warnings.length ? "problem" : "ok");
+      const now = readAuth();
+      const noCloud = now && !now.cloudId ? ["No cloud ID is stored, so tickets may not sync: select Test connection."] : [];
+      const warnings = [...noCloud, ...unk.length ? [`${unk.join(", ")} is not a known token and renders as itself.`] : [], ...fieldWarnings];
+      if (!now) say(`Saved. The token was cleared on this device; enter a new one and select Test connection.${warnings.length ? ` Warning: ${warnings.join(" ")}` : ""}`, "problem");
+      else say(warnings.length ? `Saved. Warning: ${warnings.join(" ")}` : "Settings saved.", warnings.length ? "problem" : "ok");
       tokenInput.value = "";
     });
     root.replaceChildren(
@@ -1151,20 +1340,17 @@ ${token}`;
       preview,
       field("Default level", levelSelect),
       h("h4", { textContent: "Fields per level" }),
-      h("p", { style: "margin:2px 0;color:#888", textContent: "Each level lists the Jira fields it adds to the level below, as names or ids, comma-separated." }),
+      h("p", { style: "margin:2px 0;opacity:.8", textContent: "Each level lists the Jira fields it adds to the level below, as names or ids, comma-separated." }),
       ...LEVELS.map((l) => field(l, fieldInputs[l])),
       fieldPreview,
-      h("h4", { textContent: "Sync targets" }),
+      h("h4", { textContent: "Queries" }),
       rowsBox,
-      h("button", { textContent: "Add target", onclick: /* @__PURE__ */ __name(() => {
-        targets.push(makeTarget({ id: crypto.randomUUID() }, targets.length));
-        drawRows();
-      }, "onclick") }),
+      addButton,
       testButton,
       clearButton,
       saveButton,
       status,
-      h("p", { style: "color:#888", textContent: "The token is stored in this device's browser storage. Other plugins in this workspace can read it." })
+      h("p", { style: "opacity:.8", textContent: "The token is stored in this device's browser storage. Other plugins in this workspace can read it." })
     );
   }
   __name(openSettings, "openSettings");
@@ -1391,6 +1577,13 @@ ${token}`;
   var RENEW_MS = 6e4;
   var FAIL_STREAK = 3;
   var ORPHAN_TRASH_MAX = 10;
+  var startOf = /* @__PURE__ */ __name((mark) => mark?.behind ?? mark?.wm ?? null, "startOf");
+  var queryName = /* @__PURE__ */ __name((t) => {
+    const jql = [...t.jql.trim().replace(/\s*[\r\n\u2028\u2029]\s*/g, " ")];
+    return `query "${jql.length > 40 ? `${jql.slice(0, 40).join("")}\u2026` : jql.join("")}"`;
+  }, "queryName");
+  var goneNote = /* @__PURE__ */ __name((t) => new Error(`the note of ${queryName(t)} no longer exists \u2014 open Jira settings and remove the query or choose another note`), "goneNote");
+  var ofQuery = /* @__PURE__ */ __name((e, t) => Object.assign(e instanceof JiraError ? new JiraError(e.kind, e.message, e) : new Error(asError(e).message, { cause: e }), { query: queryName(t) }), "ofQuery");
   var advances = /* @__PURE__ */ __name((next, prev) => next != null && (prev == null || next > prev), "advances");
   function maxUpdated(issues) {
     let max = null;
@@ -1401,10 +1594,11 @@ ${token}`;
     return max;
   }
   __name(maxUpdated, "maxUpdated");
-  function gatesOpen(o) {
-    return closedGate(o) === null;
+  function lowerTo(at, issue) {
+    const p = parseJiraTime(issue?.fields?.updated);
+    return Math.min(at ?? Infinity, Number.isFinite(p) ? p : -Infinity);
   }
-  __name(gatesOpen, "gatesOpen");
+  __name(lowerTo, "lowerTo");
   function closedGate(o) {
     if (!o.hasToken) return "no-token";
     if (o.siteMismatch) return "site-mismatch";
@@ -1436,15 +1630,21 @@ ${token}`;
     session.lastIssue = issue;
   }
   __name(cacheIssue, "cacheIssue");
+  function currentIssue(session, key, updated) {
+    const issue = session.issueCache.get(key);
+    return updated !== void 0 && issue?.fields?.updated === updated ? issue : void 0;
+  }
+  __name(currentIssue, "currentIssue");
   function blockedBy(o) {
-    return closedGate(o) ?? (o.running ? "running" : o.round != null && o.now - o.round < ROUND_MS ? "recent" : null);
+    return closedGate(o) ?? (!o.hasSite ? "no-site" : o.running ? "running" : o.round != null && o.now - o.round < ROUND_MS ? "recent" : null);
   }
   __name(blockedBy, "blockedBy");
   var asError = /* @__PURE__ */ __name((e) => e instanceof Error ? e : new Error(String(e)), "asError");
+  var capNotice = /* @__PURE__ */ __name((message) => Object.assign(new Error(message), { notice: true }), "capNotice");
   var isolated = /* @__PURE__ */ __name((e) => e instanceof JiraError && (e.kind === "bad-request" || e.kind === "forbidden" || e.kind === "missing"), "isolated");
   function knownComments(session, issue) {
-    const held = session.issueCache.get(issue.key)?.fields;
-    return held && held.updated === issue.fields.updated && held.comment?.total === issue.fields.comment.total ? held.comment : void 0;
+    const held = currentIssue(session, issue.key, issue.fields.updated)?.fields;
+    return held && held.comment?.total === issue.fields.comment.total ? held.comment : void 0;
   }
   __name(knownComments, "knownComments");
   var Stop = class extends Error {
@@ -1457,18 +1657,19 @@ ${token}`;
       this.result = result;
     }
   };
-  async function openRound({ jira, store, config, session, now }) {
+  async function openRound({ jira, store, config, session, now }, lock = true) {
     const t0 = now();
     const site = normalizeSite(config.site);
     const errors = [];
     const count = { fetched: 0, written: 0 };
     const fetched = /* @__PURE__ */ new Map();
+    const unanswered = /* @__PURE__ */ new Map();
     const targets = (config.targets ?? []).filter((t) => t && typeof t.jql === "string" && t.jql.trim() && typeof t.note === "string" && t.note.trim()).map((t) => ({ ...t, level: resolveLevel(t, config) }));
-    const prevRound = await store.state.getRound();
-    if (!await store.state.setRound(t0)) throw new Error("the round lock could not be written to the hidden Jira data collection; nothing was sent");
+    const prevRound = lock ? await store.state.getRound() : null;
+    if (lock && !await store.state.setRound(t0)) throw new Error("the round lock could not be written to the hidden Jira data collection; nothing was sent");
     let stamp = t0;
-    let ownsLock = true;
-    const ownsRound = /* @__PURE__ */ __name(async () => await store.state.getRound() === stamp, "ownsRound");
+    let ownsLock = lock;
+    const ownsRound = /* @__PURE__ */ __name(async () => ownsLock && await store.state.getRound() === stamp, "ownsRound");
     const setOwnRound = /* @__PURE__ */ __name(async (ms) => {
       if (await ownsRound()) await store.state.setRound(ms);
     }, "setOwnRound");
@@ -1479,23 +1680,15 @@ ${token}`;
     const outcome = /* @__PURE__ */ __name(() => ({ ...count, ...errors.length ? { errors } : {} }), "outcome");
     const renderFor = /* @__PURE__ */ __name((level, issue, redo) => {
       const list = levelFields(config.fields, level);
-      const holds = /* @__PURE__ */ __name((id) => list.some((f) => f.id === id), "holds");
+      const holds2 = /* @__PURE__ */ __name((id) => list.some((f) => f.id === id), "holds");
       const rendered = { fieldsMd: fieldsMd(list, issue) };
-      if (holds("description") && redo.description) rendered.descriptionMd = toMarkdown(issue?.fields?.description);
-      if (holds("comment") && redo.comments) rendered.commentsMd = formatComments(issue?.fields?.comment?.comments, session.timeZone ?? "UTC", issue?.fields?.comment?.total);
+      if (redo.description) rendered.descriptionMd = holds2("description") ? toMarkdown(issue?.fields?.description) : "";
+      if (redo.comments) rendered.commentsMd = holds2("comment") ? formatComments(issue?.fields?.comment?.comments, session.timeZone ?? "UTC", issue?.fields?.comment?.total) : "";
       return rendered;
     }, "renderFor");
     const failGlobal = /* @__PURE__ */ __name(async (e) => {
       errors.push(e);
       const kind = e instanceof JiraError ? e.kind : "network";
-      if (kind === "auth") {
-        await setOwnRound(prevRound ?? t0 - ROUND_MS);
-        throw new Stop({ ...outcome(), halted: "auth" });
-      }
-      if (kind === "cancelled") {
-        await setOwnRound(prevRound ?? t0 - ROUND_MS);
-        throw new Stop(outcome());
-      }
       if (kind === "rate" || kind === "server") {
         const wait = cooldownMs(e);
         const failedAt = now();
@@ -1504,7 +1697,8 @@ ${token}`;
         throw new Stop(outcome());
       }
       await setOwnRound(prevRound ?? t0 - ROUND_MS);
-      coolDown(session, now() + COOLDOWN_FLOOR_MS);
+      if (kind === "auth") throw new Stop({ ...outcome(), halted: "auth" });
+      if (kind !== "cancelled") coolDown(session, now() + COOLDOWN_FLOOR_MS);
       throw new Stop(outcome());
     }, "failGlobal");
     const stopIfCancelled = /* @__PURE__ */ __name(async () => {
@@ -1515,6 +1709,7 @@ ${token}`;
           stamp = now();
           ownsLock = await store.state.setRound(stamp);
         }
+        if (jira.cancelled()) await failGlobal(new JiraError("cancelled", "cancelled"));
         if (!ownsLock) {
           errors.push(new Error("another device took the refresh round; this round stopped"));
           throw new Stop(outcome());
@@ -1536,21 +1731,20 @@ ${token}`;
         tz
       );
     }, "timeZone");
-    const release = /* @__PURE__ */ __name(() => setOwnRound(prevRound ?? t0 - ROUND_MS), "release");
-    return { jira, store, config, session, now, t0, site, targets, errors, count, fetched, regions, outcome, renderFor, failGlobal, stopIfCancelled, ownsRound, timeZone, release };
+    return { jira, store, config, session, now, t0, site, targets, errors, count, fetched, unanswered, regions, outcome, renderFor, failGlobal, stopIfCancelled, ownsRound, timeZone };
   }
   __name(openRound, "openRound");
-  function keep({ count, session, fetched }, issue) {
+  function keep({ count, session, fetched }, issue, key = issue.key) {
     count.fetched++;
     cacheIssue(session, issue.key, issue);
-    fetched.set(issue.key, issue);
+    fetched.set(key, issue);
   }
   __name(keep, "keep");
-  async function askAlone(round, key) {
-    const { jira, config, failGlobal } = round;
+  async function askAlone(round, key, level = "minimal") {
+    const { jira, config, session, failGlobal } = round;
     try {
-      for await (const issue of jira.search(`key = ${key}`, fieldsFor("minimal", config.template, config.fields))) {
-        keep(round, issue);
+      for await (const issue of jira.search(`key = ${key}`, fieldsFor(level, config.template, config.fields), { known: /* @__PURE__ */ __name((x) => knownComments(session, x), "known") })) {
+        keep(round, issue, key);
         return issue;
       }
     } catch (e) {
@@ -1590,25 +1784,31 @@ ${token}`;
   async function fetchMembership(round) {
     const { jira, store, targets, errors, failGlobal, timeZone } = round;
     const runs = [];
+    const updatedOf = /* @__PURE__ */ new Map();
     for (const t of targets) {
+      if (store.results.gone(t.note)) {
+        errors.push(goneNote(t));
+        continue;
+      }
       const epoch = formatJqlTime(0, await timeZone());
-      const run = { t, keys: [], truncated: false, memberFailed: false, issues: [], collected: /* @__PURE__ */ new Set(), stalled: false, failed: false, failedAt: null };
+      const run = { t, keys: [], truncated: false, memberFailed: false, issues: [], cut: false, collected: /* @__PURE__ */ new Set(), stalled: false, failed: false, failedAt: null };
       runs.push(run);
       try {
-        for await (const issue of jira.search(withUpdatedFilter(t.jql, epoch), ["key"])) {
+        for await (const issue of jira.search(withUpdatedFilter(t.jql, epoch), ["key", "updated"])) {
           if (run.keys.length >= TARGET_CAP) {
             run.truncated = true;
             break;
           }
           run.keys.push(issue.key);
+          updatedOf.set(issue.key, issue.fields?.updated);
         }
       } catch (e) {
         if (!isolated(e)) await failGlobal(e);
-        errors.push(e);
+        errors.push(ofQuery(e, t));
         run.memberFailed = true;
         continue;
       }
-      if (run.truncated) errors.push(new Error(`target "${t.id}": more than ${TARGET_CAP} issues match; result lines of tickets that left the query are not removed`));
+      if (run.truncated && t.form !== "table") errors.push(capNotice(`${queryName(t)}: more than ${TARGET_CAP} issues match; result lines of tickets that left the query are not removed`));
     }
     const levelOf = /* @__PURE__ */ new Map();
     for (const run of runs) for (const key of run.keys) levelOf.set(key, highestLevel([levelOf.get(key), run.t.level]));
@@ -1616,17 +1816,17 @@ ${token}`;
     const live2 = new Set(entries.filter((e) => !isMarked(e)).map((e) => e.key));
     const dead = new Set(entries.filter(isMarked).map((e) => e.key));
     for (const [key, pinned] of store.lines.pins()) {
-      if (dead.has(key) && !live2.has(key)) continue;
+      if (!live2.has(key) && (dead.has(key) || !levelOf.has(key))) continue;
       levelOf.set(key, highestLevel([levelOf.get(key), ...pinned]));
     }
     const stamps = /* @__PURE__ */ new Map();
-    if (runs.some((r) => r.memberFailed)) {
+    if (runs.some((r) => r.memberFailed || r.truncated)) {
       const rows = await readRows(round);
       if (!rows) for (const r of runs) r.memberFailed = true;
       else for (const r of rows) if (r.level) stamps.set(r.key, r.level);
       for (const [key, level] of levelOf) levelOf.set(key, highestLevel([level, stamps.get(key)]));
     }
-    return { runs, levelOf, floorOf: /* @__PURE__ */ __name((key) => stamps.get(key) ?? "minimal", "floorOf"), handled: /* @__PURE__ */ new Set(
+    return { runs, updatedOf, levelOf, floorOf: /* @__PURE__ */ __name((key) => stamps.get(key) ?? "minimal", "floorOf"), handled: /* @__PURE__ */ new Set(
       /** @type {string[]} */
       []
     ), failedKeys: /* @__PURE__ */ new Set(
@@ -1641,8 +1841,7 @@ ${token}`;
     let failedAt = null;
     const fail = /* @__PURE__ */ __name((issue) => {
       failed.add(issue.key);
-      const at = parseJiraTime(issue?.fields?.updated);
-      failedAt = Math.min(failedAt ?? Infinity, Number.isFinite(at) ? at : -Infinity);
+      failedAt = lowerTo(failedAt, issue);
     }, "fail");
     if (!issues.length) return { failed, failedAt, stuck: false };
     const rows = await readRows(round);
@@ -1672,27 +1871,46 @@ ${token}`;
     return { failed, failedAt, stuck: false };
   }
   __name(upsertAt, "upsertAt");
-  async function upsertKeys(round, keys, level) {
-    const { jira, config, session, errors, failGlobal } = round;
+  async function upsertKeys(round, keys, level, runs = []) {
+    const { jira, config, session, errors, unanswered, failGlobal } = round;
     const got = /* @__PURE__ */ new Map();
     const failed = /* @__PURE__ */ new Set();
     for (let i = 0; i < keys.length; i += IMPORT_CHUNK) {
+      const chunk = keys.slice(i, i + IMPORT_CHUNK);
       const issues = [];
+      let refused = false;
+      let moved = false;
       try {
-        for await (const issue of jira.search(`key in (${keys.slice(i, i + IMPORT_CHUNK).join(", ")})`, fieldsFor(level, config.template, config.fields), { known: /* @__PURE__ */ __name((x) => knownComments(session, x), "known") })) {
+        for await (const issue of jira.search(`key in (${chunk.join(", ")})`, fieldsFor(level, config.template, config.fields), { known: /* @__PURE__ */ __name((x) => knownComments(session, x), "known") })) {
+          if (!chunk.includes(issue.key)) {
+            moved = true;
+            continue;
+          }
           keep(round, issue);
           got.set(issue.key, issue);
           issues.push(issue);
         }
       } catch (e) {
         if (!isolated(e)) await failGlobal(e);
-        errors.push(e);
-        continue;
+        const owners = runs.filter((r) => chunk.some((k) => r.keys.includes(k)));
+        errors.push(owners.length === 1 && chunk.every((k) => owners[0].keys.includes(k)) ? ofQuery(e, owners[0].t) : e);
+        refused = true;
       }
+      if (moved && !refused) for (const k of chunk) {
+        if (got.has(k)) continue;
+        const issue = await askAlone(round, k, level);
+        if (!issue) continue;
+        got.set(k, issue);
+        issues.push({ ...issue, key: k });
+      }
+      for (const k of chunk) if (!got.has(k)) unanswered.set(k, refused);
       const res = await upsertAt(round, level, issues);
       for (const k of res.failed) failed.add(k);
       if (res.stuck) {
-        for (const k of keys.slice(i + IMPORT_CHUNK)) failed.add(k);
+        for (const k of keys.slice(i + IMPORT_CHUNK)) {
+          failed.add(k);
+          unanswered.set(k, true);
+        }
         break;
       }
     }
@@ -1700,14 +1918,12 @@ ${token}`;
   }
   __name(upsertKeys, "upsertKeys");
   async function upsertNow(deps, keys, level) {
-    const round = await openRound(deps);
+    const round = await openRound(deps, false);
     try {
-      return await upsertKeys(round, keys, level);
+      return { ...await upsertKeys(round, keys, level), errors: round.errors };
     } catch (u) {
       if (u instanceof Stop) return u.result;
       throw u;
-    } finally {
-      await round.release();
     }
   }
   __name(upsertNow, "upsertNow");
@@ -1717,13 +1933,12 @@ ${token}`;
     for (const run of members.runs) {
       if (run.memberFailed) continue;
       const { t } = run;
-      const wm = marks.targetWm.get(t.id) ?? null;
-      const since = formatJqlTime(wm && wm.wm != null ? wm.wm - OVERLAP_MS : 0, await timeZone());
-      let truncated = false;
+      const start = startOf(marks.targetWm.get(t.id));
+      const since = formatJqlTime(start ? start - OVERLAP_MS : 0, await timeZone());
       try {
         for await (const issue of jira.search(withUpdatedFilter(t.jql, since, "ORDER BY updated ASC"), fieldsFor(t.level, config.template, config.fields), { max: TARGET_CAP, known: /* @__PURE__ */ __name((i) => knownComments(session, i), "known") })) {
           if (run.issues.length >= TARGET_CAP) {
-            truncated = true;
+            run.cut = true;
             break;
           }
           run.issues.push(issue);
@@ -1731,14 +1946,14 @@ ${token}`;
         }
       } catch (e) {
         if (!isolated(e)) await failGlobal(e);
-        errors.push(e);
+        errors.push(ofQuery(e, t));
         run.failed = true;
         continue;
       }
-      const batchMax = truncated ? maxUpdated(run.issues) : null;
-      run.stalled = truncated && (batchMax == null || wm?.wm != null && batchMax <= wm.wm);
-      if (run.stalled) errors.push(new Error(`target "${t.id}": more than ${TARGET_CAP} issues share one ${OVERLAP_MS / 6e4}-minute update window; narrow the JQL`));
-      else if (truncated) errors.push(new Error(`target "${t.id}": more than ${TARGET_CAP} issues match; the oldest ${TARGET_CAP} were synced, the rest follow in later rounds`));
+      const batchMax = run.cut ? maxUpdated(run.issues) : null;
+      run.stalled = run.cut && !advances(batchMax, start);
+      if (run.stalled) errors.push(capNotice(`${queryName(t)}: more than ${TARGET_CAP} issues share one ${OVERLAP_MS / 6e4}-minute update window; narrow the JQL`));
+      else if (run.cut) errors.push(capNotice(`${queryName(t)}: more than ${TARGET_CAP} issues match; the oldest ${TARGET_CAP} were synced, the rest follow in later rounds`));
       const own = [];
       for (const issue of run.issues) {
         const level = highestLevel([levelOf.get(issue.key), floorOf(issue.key), t.level]);
@@ -1770,7 +1985,7 @@ ${token}`;
     }
     for (const [level, keys] of need) {
       if (!keys.length) continue;
-      const res = await upsertKeys(round, keys, level);
+      const res = await upsertKeys(round, keys, level, runs);
       for (const k of res.failed) failedKeys.add(k);
       for (const k of res.fetched.keys()) handled.add(k);
       for (const k of keys) if (!res.fetched.has(k)) failedKeys.add(k);
@@ -1779,19 +1994,76 @@ ${token}`;
       if (!run.collected.size) continue;
       for (const issue of run.issues) {
         if (!run.collected.has(issue.key) || !(failedKeys.has(issue.key) || !rows)) continue;
-        const at = parseJiraTime(issue?.fields?.updated);
-        run.failedAt = Math.min(run.failedAt ?? Infinity, Number.isFinite(at) ? at : -Infinity);
+        run.failedAt = lowerTo(run.failedAt, issue);
       }
       await saveTargetWatermark(round, marks, run);
     }
   }
   __name(upsertMissing, "upsertMissing");
-  async function writeResults(round, members) {
-    const { store, config, session, site, errors, count, fetched, regions, stopIfCancelled } = round;
-    const titleOf = /* @__PURE__ */ __name((key) => {
-      const issue = fetched.get(key) ?? session.issueCache.get(key);
-      return issue?.fields ? linkTitle(issue, config.template) : void 0;
-    }, "titleOf");
+  var issueFor = /* @__PURE__ */ __name(({ fetched, session }, members, key) => fetched.get(key) ?? currentIssue(session, key, members.updatedOf.get(key)), "issueFor");
+  async function fetchAtLevel(round, members, keys, floor) {
+    const got = /* @__PURE__ */ new Set();
+    for (const level of LEVELS) {
+      const ks = keys.filter((k) => !round.unanswered.has(k) && highestLevel([members.levelOf.get(k) ?? members.floorOf(k), floor]) === level);
+      if (ks.length) for (const k of (await upsertKeys(round, ks, level, members.runs)).fetched.keys()) got.add(k);
+    }
+    return got;
+  }
+  __name(fetchAtLevel, "fetchAtLevel");
+  async function writeTable(round, members, run) {
+    const { store, config, site, errors, unanswered, regions, stopIfCancelled } = round;
+    const { t } = run;
+    const held = await store.results.read(t.note);
+    if (held.gone) return held;
+    for (const k of [...run.keys, ...held.keys]) regions.keys.add(k);
+    const all = [...new Set(run.keys)];
+    const keys = all.slice(0, TABLE_ROWS - 1);
+    const hidden = all.length - keys.length;
+    if (hidden > 0) errors.push(capNotice(`${queryName(t)}: a table holds ${keys.length} tickets: ${run.truncated ? "at least " : ""}${hidden} ticket${hidden === 1 ? " is" : "s are"} not shown`));
+    const columns = tableColumns(config.fields, t.level);
+    const signature = tableSignature(columns, keys.map((k) => [k, members.updatedOf.get(k)]), site);
+    if (held.signature === signature) return { keys, changed: 0 };
+    const issues = new Map(keys.map((k) => [k, issueFor(round, members, k)]));
+    const lacking = keys.filter((k) => {
+      const f = issues.get(k)?.fields;
+      return !f || columns.some((c) => !(c.id in f));
+    });
+    const got = await fetchAtLevel(round, members, lacking, t.level);
+    for (const k of got) issues.set(k, round.fetched.get(k));
+    const absent = lacking.filter((k) => !got.has(k));
+    if (absent.length) {
+      const omitted = absent.filter((k) => unanswered.get(k) === false);
+      if (omitted.length) errors.push(new Error(`${queryName(t)}: Jira did not return ${omitted[0]}${omitted.length > 1 ? ` and ${omitted.length - 1} more` : ""}; the table stays as it was`));
+      return { keys, changed: 0 };
+    }
+    await stopIfCancelled();
+    return store.results.writeTable(t.note, keys, signature, resultTable(columns, keys.map((k) => issues.get(k)), site));
+  }
+  __name(writeTable, "writeTable");
+  async function writeResults(round, marks, members) {
+    const { store, config, site, errors, count, regions, stopIfCancelled } = round;
+    const writeList = /* @__PURE__ */ __name(async (run) => {
+      const { t } = run;
+      let keys = run.keys;
+      const issues = new Map(keys.map((k) => [k, issueFor(round, members, k)]));
+      const titleOf = /* @__PURE__ */ __name((key) => {
+        const issue = issues.get(key);
+        return issue?.fields ? linkTitle(issue, config.template) : void 0;
+      }, "titleOf");
+      const held = run.truncated || keys.some((k) => titleOf(k) === void 0) ? await store.results.read(t.note) : null;
+      if (held?.gone) return held;
+      if (run.truncated && held) {
+        const more = held.lines.filter((k) => !issues.has(k));
+        for (const k of more) issues.set(k, issueFor(round, members, k));
+        keys = [...keys, ...more];
+      }
+      const shown = new Set(held?.lines ?? []);
+      const bare = held ? keys.filter((k) => titleOf(k) === void 0 && !shown.has(k)) : [];
+      for (const k of await fetchAtLevel(round, members, bare)) issues.set(k, round.fetched.get(k));
+      const entries = keys.map((key) => ({ key, url: browseUrl(site, key), title: titleOf(key), recordGuid: showsCard(t.level) ? store.tickets.guidOf(key) ?? void 0 : null }));
+      await stopIfCancelled();
+      return store.results.write(t.note, entries);
+    }, "writeList");
     for (const run of members.runs) {
       if (run.memberFailed) {
         regions.ok = false;
@@ -1800,41 +2072,29 @@ ${token}`;
       const { t } = run;
       await stopIfCancelled();
       try {
-        let keys = run.keys;
-        const held = run.truncated || keys.some((k) => titleOf(k) === void 0) ? await store.results.read(t.note) : null;
-        if (held?.gone) {
-          errors.push(new Error(`target "${t.id}": its note no longer exists`));
-          continue;
-        }
-        if (run.truncated && held) {
-          const named = new Set(keys);
-          keys = [...keys, ...held.keys.filter((k) => !named.has(k))];
-        }
-        const shown = new Set(held?.keys ?? []);
-        const bare = held ? keys.filter((k) => titleOf(k) === void 0 && !shown.has(k) && !members.failedKeys.has(k)) : [];
-        for (const level of LEVELS) {
-          const ks = bare.filter((k) => (members.levelOf.get(k) ?? members.floorOf(k)) === level);
-          if (ks.length) await upsertKeys(round, ks, level);
-        }
-        const entries = keys.map((key) => ({ key, url: browseUrl(site, key), title: titleOf(key), recordGuid: showsCard(t.level) ? store.tickets.guidOf(key) ?? void 0 : null }));
-        const wrote = await store.results.write(t.note, entries);
-        if (wrote.gone) errors.push(new Error(`target "${t.id}": its note no longer exists`));
+        const wrote = t.form === "table" && run.keys.length ? await writeTable(round, members, run) : await writeList(run);
+        if (wrote.gone) errors.push(goneNote(t));
         else {
           count.written += wrote.changed ?? 0;
           for (const k of wrote.keys) regions.keys.add(k);
+          const mark = marks.targetWm.get(t.id);
+          if (mark?.behind != null && !run.failed && !run.stalled) {
+            await stopIfCancelled();
+            await store.state.setWatermark(t.id, mark.wm, mark.fp);
+          }
         }
       } catch (e) {
         if (e instanceof Stop) throw e;
-        errors.push(asError(e));
+        errors.push(ofQuery(e, t));
         regions.ok = false;
       }
     }
   }
   __name(writeResults, "writeResults");
-  async function fetchLinks(round, reconcile) {
-    const { jira, store, config, errors, count, failGlobal, stopIfCancelled, timeZone, fetched } = round;
+  async function fetchLinks(round, reconcile, members) {
+    const { jira, store, config, site, session, errors, count, failGlobal, stopIfCancelled, timeZone, fetched } = round;
     const allEntries = store.lines.index();
-    const active = allEntries.filter((e) => !isMarked(e));
+    const active = allEntries.filter((e) => onSite(e, site) && !isMarked(e));
     const rows = await readRows(round);
     const rowOf = new Map((rows ?? []).map((r) => [r.key, r]));
     const pins = store.lines.pins();
@@ -1845,12 +2105,15 @@ ${token}`;
     const wantedStored = [...rowOf.keys()].filter((k) => !fetched.has(k) && !linkKeys.has(k));
     const watch = [...linkKeys, ...rowOf.keys()];
     let linkAborted = !rows;
-    const linkIssues = /* @__PURE__ */ new Map();
     const storedIssues = /* @__PURE__ */ new Map();
+    const toStore = /* @__PURE__ */ __name((level, issue) => storedIssues.set(level, (storedIssues.get(level) ?? /* @__PURE__ */ new Map()).set(issue.key, issue)), "toStore");
     if (wantedLinks.length || wantedStored.length) {
       const wmL = await store.state.getWatermark("links");
       const filter = wmL && wmL.wm != null ? formatJqlTime(wmL.wm - OVERLAP_MS, await timeZone()) : null;
       const linksSince = reconcile ? null : filter;
+      const wm = wmL?.wm ?? NaN;
+      const settledBelow = wm - OVERLAP_MS - 6e4;
+      const isSettled = /* @__PURE__ */ __name((key) => parseJiraTime(members.updatedOf.get(key)) < settledBelow, "isSettled");
       const markMissing = /* @__PURE__ */ __name(async (key) => {
         for (const entry of active.filter((x) => x.key === key)) {
           if (isMarked(entry)) continue;
@@ -1866,12 +2129,13 @@ ${token}`;
       const runKeys = /* @__PURE__ */ __name(async (keys, level, since, ask) => {
         if (linkAborted) return;
         const got = /* @__PURE__ */ new Set();
+        let movedAndChanged = false;
         try {
-          for await (const issue of jira.search(withUpdatedFilter(`key in (${keys.join(", ")})`, since), fieldsFor(level, config.template, config.fields))) {
+          for await (const issue of jira.search(withUpdatedFilter(`key in (${keys.join(", ")})`, since), fieldsFor(level, config.template, config.fields), { known: /* @__PURE__ */ __name((x) => knownComments(session, x), "known") })) {
             got.add(issue.key);
-            linkIssues.set(issue.key, issue);
             keep(round, issue);
-            if (rowOf.has(issue.key)) storedIssues.set(level, [...storedIssues.get(level) ?? [], issue]);
+            if (!keys.includes(issue.key) && parseJiraTime(issue.fields?.updated) > wm) movedAndChanged = true;
+            if (keys.includes(issue.key) && rowOf.has(issue.key)) toStore(level, issue);
           }
         } catch (e) {
           const kind = e instanceof JiraError ? e.kind : "network";
@@ -1898,20 +2162,25 @@ ${token}`;
           await runKeys(keys.slice(half), level, since, ask);
           return;
         }
-        if (since != null || !ask) return;
+        if (since != null) {
+          if (movedAndChanged) await runKeys(keys.filter((k) => !got.has(k)), level, null, ask);
+          return;
+        }
+        if (!ask && [...got].every((k) => keys.includes(k))) return;
         for (const key of keys) {
           if (got.has(key)) continue;
-          const issue = await askAlone(round, key);
-          if (issue) linkIssues.set(key, issue);
-          else await markMissing(key);
+          const issue = await askAlone(round, key, level);
+          if (!issue) await markMissing(key);
+          else if (rowOf.has(key)) toStore(level, { ...issue, key });
         }
       }, "runKeys");
       const runLevels = /* @__PURE__ */ __name(async (keys, since, ask) => {
         for (const level of LEVELS) {
           for (const old of [false, true]) {
-            const ofLevel = keys.filter((k) => levelFor(k) === level && isStale(k) === old);
+            const filtered = old ? null : since;
+            const ofLevel = keys.filter((k) => levelFor(k) === level && isStale(k) === old && !(filtered && isSettled(k)));
             for (let i = 0; i < ofLevel.length; i += LINK_CHUNK) {
-              await runKeys(ofLevel.slice(i, i + LINK_CHUNK), level, old ? null : since, ask);
+              await runKeys(ofLevel.slice(i, i + LINK_CHUNK), level, filtered, ask);
               if (linkAborted) return;
             }
           }
@@ -1920,18 +2189,16 @@ ${token}`;
       await runLevels(wantedLinks, linksSince, true);
       if (!linkAborted) await runLevels(wantedStored, filter, false);
       for (const [level, issues] of storedIssues) {
-        if ((await upsertAt(round, level, issues)).failed.size) linkAborted = true;
+        if ((await upsertAt(round, level, [...issues.values()])).failed.size) linkAborted = true;
       }
     }
-    const merged = new Map(fetched);
-    for (const [k, v] of linkIssues) merged.set(k, v);
-    return { allEntries, active, merged, linkAborted, watch };
+    return { allEntries, active, linkAborted, watch };
   }
   __name(fetchLinks, "fetchLinks");
-  async function rewriteLinks({ store, config, errors, count, stopIfCancelled }, allEntries, merged) {
+  async function rewriteLinks({ store, config, errors, count, fetched, stopIfCancelled }, allEntries) {
     let linkWritesUnconfirmed = false;
     for (const entry of allEntries) {
-      const issue = merged.get(entry.key);
+      const issue = fetched.get(entry.key);
       if (!issue) continue;
       await stopIfCancelled();
       try {
@@ -1946,22 +2213,22 @@ ${token}`;
     return linkWritesUnconfirmed;
   }
   __name(rewriteLinks, "rewriteLinks");
-  async function saveTargetWatermark({ store, stopIfCancelled }, { fpOf, targetWm }, run) {
+  async function saveTargetWatermark({ store, stopIfCancelled, t0 }, { fpOf, targetWm }, run) {
     if (run.stalled || run.failed || !run.issues.length) return;
     await stopIfCancelled();
-    const wm = targetWm.get(run.t.id) ?? null;
+    const { t } = run;
+    const start = startOf(targetWm.get(t.id));
     const newest = maxUpdated(run.issues);
-    const maxUp = run.failedAt == null || newest == null ? newest : Math.min(newest, run.failedAt - 1);
-    if (maxUp != null && Number.isFinite(maxUp) && advances(maxUp, wm?.wm)) await store.state.setWatermark(run.t.id, maxUp, fpOf(run.t));
+    const maxUp = newest == null ? null : Math.min(newest, t0, (run.failedAt ?? Infinity) - 1);
+    if (maxUp == null || !Number.isFinite(maxUp) || !advances(maxUp, start)) return;
+    const behind = t.form === "table" || run.cut ? void 0 : start ?? 0;
+    await store.state.setWatermark(t.id, maxUp, fpOf(t), behind);
+    targetWm.set(t.id, { wm: maxUp, fp: fpOf(t), behind });
   }
   __name(saveTargetWatermark, "saveTargetWatermark");
-  async function saveLinkWatermark({ store, stopIfCancelled }, { linkFp, wmL0, linksStale }, { watch, merged, linkAborted }, linkWritesUnconfirmed) {
-    let maxLink = null;
-    for (const key of watch) {
-      const issue = merged.get(key);
-      const p = issue ? parseJiraTime(issue.fields?.updated) : NaN;
-      if (Number.isFinite(p) && (maxLink == null || p > maxLink)) maxLink = p;
-    }
+  async function saveLinkWatermark({ store, fetched, stopIfCancelled, t0 }, { linkFp, wmL0, linksStale }, { watch, linkAborted }, linkWritesUnconfirmed) {
+    const newest = maxUpdated(watch.map((key) => fetched.get(key)));
+    const maxLink = newest == null ? null : Math.min(newest, t0);
     await stopIfCancelled();
     const wmLinks = linksStale ? null : wmL0?.wm ?? null;
     if (advances(maxLink, wmLinks) && !linkAborted && !linkWritesUnconfirmed) await store.state.setWatermark("links", maxLink, linkFp);
@@ -2001,16 +2268,17 @@ ${token}`;
     }
   }
   __name(trashOrphans, "trashOrphans");
+  var onSite = /* @__PURE__ */ __name((e, site) => !e.site || e.site === site, "onSite");
   async function recheckMarked(round, allEntries, active) {
-    const { jira, store, config, errors, count, failGlobal, stopIfCancelled } = round;
+    const { jira, store, config, site, session, errors, count, failGlobal, stopIfCancelled } = round;
     const fresh = new Set(active);
-    const missing = allEntries.filter((e) => !fresh.has(e) && isMarked(e));
+    const missing = allEntries.filter((e) => !fresh.has(e) && onSite(e, site) && isMarked(e));
     if (missing.length) {
       const back = /* @__PURE__ */ new Map();
       const requery = /* @__PURE__ */ __name(async (keys2) => {
         const got = /* @__PURE__ */ new Set();
         try {
-          for await (const issue of jira.search(`key in (${keys2.join(", ")})`, fieldsFor("minimal", config.template, config.fields))) {
+          for await (const issue of jira.search(`key in (${keys2.join(", ")})`, fieldsFor("minimal", config.template, config.fields), { known: /* @__PURE__ */ __name((x) => knownComments(session, x), "known") })) {
             got.add(issue.key);
             back.set(issue.key, issue);
           }
@@ -2060,9 +2328,9 @@ ${token}`;
       const members = await fetchMembership(round);
       await syncTargets(round, marks, members);
       await upsertMissing(round, marks, members);
-      await writeResults(round, members);
-      const links = await fetchLinks(round, reconcile);
-      const unconfirmed = await rewriteLinks(round, links.allEntries, links.merged);
+      await writeResults(round, marks, members);
+      const links = await fetchLinks(round, reconcile, members);
+      const unconfirmed = await rewriteLinks(round, round.store.lines.index());
       await saveLinkWatermark(round, marks, links, unconfirmed);
       await reconcileDaily(round, reconcile, links, members);
       await round.stopIfCancelled();
@@ -2091,13 +2359,13 @@ ${token}`;
     if (!segs) return;
     if (store.lines.isSelfWrite(lineGuid, segs)) return;
     if (deps.claimsLine?.(segs)) return;
-    const auth = deps.auth();
-    if (!gatesOpen({ now: Date.now(), hasToken: Boolean(auth?.token), siteMismatch: deps.siteMismatch(), authHalt: deps.session.authHalt, localCooldownUntil: deps.session.localCooldownUntil })) return;
+    const auth = sessionAuth(deps.session, deps.auth());
+    if (closedGate({ now: Date.now(), hasToken: Boolean(auth?.token), siteMismatch: deps.siteMismatch(), authHalt: deps.session.authHalt, localCooldownUntil: deps.session.localCooldownUntil }) !== null) return;
     if (!auth) return;
     const site = normalizeSite(deps.cfg().site);
     if (!site) return;
     const wanted = /* @__PURE__ */ new Map();
-    for (const seg of segs) {
+    for (const seg of copiedLinks(segs, site)) {
       if (seg.type === "linkobj") continue;
       for (const k of keysOf(seg, site)) wanted.set(k.key, (wanted.get(k.key) ?? true) && seg.type === "text");
     }
@@ -2118,7 +2386,7 @@ ${token}`;
     if (!await store.lines.replaceSegments(lineGuid, out, fresh)) return restart();
     let unindexed = 0;
     for (const [key, title] of converted) if (!await store.lines.add(lineGuid, key, title)) unindexed++;
-    if (unindexed) deps.setStatus(`Jira: ${unindexed} link(s) written but not indexed; re-index the note`);
+    if (unindexed) deps.setStatus(`Jira: ${unindexed} link(s) were written but will not update \u2014 delete them and paste again.`);
   }
   __name(runPaste, "runPaste");
   async function fetchIssues(deps, auth, keys) {
@@ -2188,11 +2456,15 @@ ${token}`;
   var STATE_META = "jira.state";
   var MARKER_META = "jira.marker";
   var RESULT_META = "jira.rkey";
+  var TABLE_META = "jira.table";
+  var TABLE_KEYS_META = "jira.tablekeys";
   var ROUND_META = "jira.round";
   var RECONCILED_META = "jira.reconciled";
   var wmKey = /* @__PURE__ */ __name((id) => `jira.wm.${id}`, "wmKey");
   var fpKey = /* @__PURE__ */ __name((id) => `jira.fp.${id}`, "fpKey");
+  var behindKey = /* @__PURE__ */ __name((id) => `jira.behind.${id}`, "behindKey");
   var SELF_WRITE_TTL_MS = 1e4;
+  var OWN_ECHO_MS = 5e3;
   var EDIT_WINDOW_MS = 1500;
   var cmpStr = /* @__PURE__ */ __name((a, b) => a < b ? -1 : a > b ? 1 : 0, "cmpStr");
   var ekey = /* @__PURE__ */ __name((line, key) => `${line}|${key}`, "ekey");
@@ -2231,6 +2503,10 @@ ${token}`;
       has(k) {
         return this.get(k) !== void 0;
       },
+      /** @param {string} k */
+      delete(k) {
+        m.delete(k);
+      },
       clear() {
         m.clear();
       },
@@ -2248,6 +2524,24 @@ ${token}`;
     return o.shownTitle === o.newTitle ? "skipped" : "written";
   }
   __name(rewriteAction, "rewriteAction");
+  function inPlace(positions) {
+    const tails = [];
+    const back = [];
+    for (const [i, p] of positions.entries()) {
+      let lo = 0, hi = tails.length;
+      while (lo < hi) {
+        const mid = lo + hi >> 1;
+        if (positions[tails[mid]] < p) lo = mid + 1;
+        else hi = mid;
+      }
+      back[i] = tails[lo - 1];
+      tails[lo] = i;
+    }
+    const run = /* @__PURE__ */ new Set();
+    for (let i = tails.at(-1); i !== void 0; i = back[i]) run.add(i);
+    return run;
+  }
+  __name(inPlace, "inPlace");
   function ancestorsOf(item, byGuid) {
     const out = [];
     const seen = /* @__PURE__ */ new Set([item.guid]);
@@ -2269,7 +2563,8 @@ ${token}`;
     const roots = cut < 0 ? /* @__PURE__ */ new Set() : new Set(topLevel.slice(cut).map((i) => i.guid));
     const inRegion = /* @__PURE__ */ __name((i) => roots.has(i.guid) || ancestorsOf(i, byGuid).some((a) => roots.has(a.guid)), "inRegion");
     const embedsOf = /* @__PURE__ */ __name((lineGuid) => own.filter((i) => (i.parent_guid ?? "") === lineGuid && i.type === "transclusion"), "embedsOf");
-    return { own, byGuid, topLevel, cut, marker: cut < 0 ? null : topLevel[cut], roots, inRegion, embedsOf };
+    const parentOf = new Map(own.map((i) => [i.guid, i.parent_guid ?? ""]));
+    return { own, byGuid, parentOf, topLevel, cut, marker: cut < 0 ? null : topLevel[cut], roots, inRegion, embedsOf };
   }
   __name(pluginRegion, "pluginRegion");
   function partOf(all, name) {
@@ -2309,8 +2604,7 @@ ${token}`;
     const lostIds = /* @__PURE__ */ new Set();
     const trashedGuids = /* @__PURE__ */ new Set();
     async function hiddenCollection(marker, name, make = true) {
-      const scan = /* @__PURE__ */ __name(() => data.getAllCollections().then((all) => all.filter((c) => c.getConfiguration()?.custom?.[marker] === true)), "scan");
-      const scanSorted = /* @__PURE__ */ __name(async () => (await scan()).sort((a, b) => cmpStr(a.getGuid(), b.getGuid())), "scanSorted");
+      const scanSorted = /* @__PURE__ */ __name(async () => (await data.getAllCollections()).filter((c) => c.getConfiguration()?.custom?.[marker] === true).sort((a, b) => cmpStr(a.getGuid(), b.getGuid())), "scanSorted");
       let found = await scanSorted();
       if (!found.length && make) {
         await sleep(1500);
@@ -2352,10 +2646,7 @@ ${token}`;
       dataCol = await hiddenCollection(DATA_MARKER, "Jira data");
       stateRec = null;
       linksRec = null;
-      for (const recName of ["state", "links"]) {
-        const rec = await recordNamed(dataCol, recName);
-        if (rec) ownRecords.add(rec.guid);
-      }
+      for (const rec of [await getStateRec(), await getLinksRec()]) if (rec) ownRecords.add(rec.guid);
       ticketsReady = null;
       ticketsCol = await hiddenCollection(TICKETS_MARKER, "Jira tickets", false);
       await scanHidden();
@@ -2379,11 +2670,12 @@ ${token}`;
       ticketsGuid = ticketsCol?.getGuid() ?? "";
       const col = ticketsCol;
       const all = col ? await col.getAllRecords() : [];
+      const idName = ticketProp("jira_id", "Jira id");
       ids.clear();
       for (const r of all) {
         ownRecords.add(r.guid);
         if (trashedGuids.has(r.guid)) continue;
-        const id = r.prop(ticketProp("jira_id", "Jira id"))?.text();
+        const id = r.prop(idName)?.text();
         const prev = id ? ids.get(id) : void 0;
         if (id && (!prev || cmpStr(r.guid, prev) < 0)) ids.set(id, r.guid);
       }
@@ -2433,7 +2725,7 @@ ${token}`;
       getRound: /* @__PURE__ */ __name(async () => numOrNull((await readState())[ROUND_META]), "getRound"),
       /** @param {number} ms */
       setRound: /* @__PURE__ */ __name((ms) => setStateMeta(ROUND_META, ms), "setRound"),
-      /** The watermark and fingerprint of one query id (`"links"` for the link batch).
+      /** The watermark and fingerprint of one query id (`"links"` for the link batch), and `behind` when its lines are not written yet: the time to start the next batch from (ms, 0 means from the start).
        * @param {string} id */
       getWatermark: /* @__PURE__ */ __name(async (id) => {
         const s = await readState();
@@ -2442,12 +2734,11 @@ ${token}`;
           /** @type {string} */
           s[fpKey(id)]
         ) : null;
-        return wm == null && fp == null ? null : { wm, fp };
+        const behind = numOrNull(s[behindKey(id)]);
+        return wm == null && fp == null ? null : { wm, fp, ...behind == null ? {} : { behind } };
       }, "getWatermark"),
-      /** @param {string} id @param {number | null} wm @param {string | null} [fp] */
-      setWatermark: /* @__PURE__ */ __name((id, wm, fp = null) => setStateMetas({ [wmKey(id)]: wm, [fpKey(id)]: fp }), "setWatermark"),
-      /** Clears the link watermark and its fingerprint; a re-index invalidates the batch age. */
-      clearLinksWatermark: /* @__PURE__ */ __name(() => setStateMetas({ [wmKey("links")]: null, [fpKey("links")]: null }), "clearLinksWatermark"),
+      /** @param {string} id @param {number | null} wm @param {string | null} [fp] @param {number | null} [behind] */
+      setWatermark: /* @__PURE__ */ __name((id, wm, fp = null, behind = null) => setStateMetas({ [wmKey(id)]: wm, [fpKey(id)]: fp, [behindKey(id)]: behind }), "setWatermark"),
       getReconciled: /* @__PURE__ */ __name(async () => numOrNull((await readState())[RECONCILED_META]), "getReconciled"),
       /** @param {number} ms */
       setReconciled: /* @__PURE__ */ __name((ms) => setStateMeta(RECONCILED_META, ms), "setReconciled")
@@ -2455,6 +2746,8 @@ ${token}`;
     const entries = /* @__PURE__ */ new Map();
     const selfWrites = expiring(SELF_WRITE_TTL_MS);
     const recentEdits = expiring(EDIT_WINDOW_MS);
+    const dropped = expiring(EDIT_WINDOW_MS);
+    const attaching = /* @__PURE__ */ new Set();
     let linksRec = null;
     const getLinksRec = /* @__PURE__ */ __name(() => linksRec ??= keepFound(recordNamed(dataCol, "links"), () => linksRec = null), "getLinksRec");
     function entryFrom(guid, props) {
@@ -2479,7 +2772,9 @@ ${token}`;
     const dropEntry = /* @__PURE__ */ __name((e) => {
       entries.delete(ekey(e.line, e.key));
       building?.set(ekey(e.line, e.key), null);
+      if (!e.off) dropped.set(e.key, e);
     }, "dropEntry");
+    const sourceOf = /* @__PURE__ */ __name((key, title) => [dropped.get(key), ...entries.values()].find((e) => e && !e.off && e.key === key && e.title === title), "sourceOf");
     async function rebuildIndex() {
       const next = /* @__PURE__ */ new Map();
       building = next;
@@ -2543,8 +2838,6 @@ ${token}`;
       return false;
     }
     __name(patchEntry, "patchEntry");
-    const markOff = /* @__PURE__ */ __name((entry) => patchEntry(entry, { off: true }), "markOff");
-    const dropPin = /* @__PURE__ */ __name((entry) => patchEntry(entry, { level: void 0 }), "dropPin");
     async function removeOne(entry) {
       dropEntry(entry);
       const l = entry.guid ? await data.getLineItem(entry.guid) : null;
@@ -2614,10 +2907,23 @@ ${token}`;
     }
     __name(insertAfter, "insertAfter");
     function isSelfWrite(lineGuid, segments) {
+      if (ownLines.has(lineGuid)) return true;
       const sig = selfWrites.get(lineGuid);
       return sig !== void 0 && JSON.stringify(segments) === sig;
     }
     __name(isSelfWrite, "isSelfWrite");
+    const tableWrites = expiring(OWN_ECHO_MS);
+    const ownPlaces = expiring(OWN_ECHO_MS);
+    const ownLines = expiring(OWN_ECHO_MS);
+    const announce = /* @__PURE__ */ __name((rec, after) => ownPlaces.set(`${rec.guid}|${after?.guid ?? ""}`, true), "announce");
+    const isOwnWrite = /* @__PURE__ */ __name((ev) => {
+      const place = `${ev.recordGuid}|${ev.afterGuid ?? ""}`;
+      const inTable = tableWrites.has(ev.recordGuid ?? "") && (Boolean(ev.parentGuid?.includes("-")) || Boolean(ev.type?.startsWith("table")));
+      if (!inTable && !ownPlaces.has(place)) return false;
+      if (!inTable) ownPlaces.delete(place);
+      if (ev.lineItemGuid) ownLines.set(ev.lineItemGuid, true);
+      return true;
+    }, "isOwnWrite");
     const recentlyEdited = /* @__PURE__ */ __name((lineGuid) => recentEdits.get(lineGuid) !== void 0, "recentlyEdited");
     async function rewrite(lineGuid, key, oldTitle, newTitle) {
       const edited = recentlyEdited(lineGuid);
@@ -2643,7 +2949,7 @@ ${token}`;
         const e = entries.get(ekey(lineGuid, key));
         if (idxs.length === 0) {
           if (!await removeWhere((x) => x.line === lineGuid && x.key === key)) return "deferred";
-        } else if (e && !await markOff(e)) return "deferred";
+        } else if (e && !await patchEntry(e, { off: true })) return "deferred";
         return "detached";
       }
       if (action === "indexed") return await add(lineGuid, key, newTitle) ? "written" : "deferred";
@@ -2655,7 +2961,7 @@ ${token}`;
           current[i].text
         );
         if (typeof cur?.title === "string" && cur.title !== oldTitle) continue;
-        next[i] = { type: "linkobj", text: { ...typeof cur === "object" && cur ? cur : {}, link: typeof cur?.link === "string" ? cur.link : browseUrl(site, key), title: newTitle } };
+        next[i] = { type: "linkobj", text: { ...cur, title: newTitle } };
       }
       if (!await replaceSegments(lineGuid, next, read)) return "deferred";
       if (!await add(lineGuid, key, newTitle)) return "deferred";
@@ -2670,7 +2976,7 @@ ${token}`;
       for (const e of entries.values()) if (e.level && (!e.site || e.site === here)) out.set(e.key, [...out.get(e.key) ?? [], e.level]);
       return out;
     }, "pins");
-    const lines = { index, add, pins, eligibleForPaste, readSegments, replaceSegments, write, insertAfter, isSelfWrite, rewrite, namedKeys, settled, isHidden: /* @__PURE__ */ __name((g) => isHiddenEvent(g), "isHidden") };
+    const lines = { index, add, pins, eligibleForPaste, readSegments, replaceSegments, write, insertAfter, isSelfWrite, isOwnWrite, rewrite, namedKeys, settled, isHidden: /* @__PURE__ */ __name((g) => isHiddenEvent(g), "isHidden") };
     const PART_ORDER = (
       /** @type {const} */
       ["fields", "description", "comments"]
@@ -2725,10 +3031,9 @@ ${token}`;
       throw e;
     }), "ensureTickets");
     const deleteSubtrees = /* @__PURE__ */ __name(async (items, byGuid) => {
-      const depthOf = /* @__PURE__ */ __name((i) => ancestorsOf(i, byGuid).length, "depthOf");
-      const chains = new Map(items.map((i) => [i.guid, ancestorsOf(i, byGuid).map((a) => a.guid)]));
-      for (const i of [...items].sort((a, b) => depthOf(b) - depthOf(a))) {
-        const parent = i.parent_guid ?? "", recGuid = i.record?.guid, chain = chains.get(i.guid) ?? [];
+      const placed = items.map((i) => ({ i, chain: ancestorsOf(i, byGuid).map((a) => a.guid) }));
+      for (const { i, chain } of placed.sort((a, b) => b.chain.length - a.chain.length)) {
+        const parent = i.parent_guid ?? "", recGuid = i.record?.guid;
         const fresh = await data.getLineItem(i.guid);
         if (!fresh || (fresh.parent_guid ?? "") !== parent || recGuid && fresh.record?.guid !== recGuid) continue;
         const now = (await fresh.getTreeContext()).ancestors.map((a) => a.guid);
@@ -2763,20 +3068,21 @@ ${token}`;
       rows: /* @__PURE__ */ __name(async () => {
         await refreshIds();
         const prefix = ticketId("");
+        const hashName = ticketProp("jira_hash", "Jira hash");
         const out = [];
         for (const [id, guid] of ids) {
           const key = id.slice(prefix.length);
           if (!id.startsWith(prefix) || !isIssueKey(key)) continue;
-          out.push({ key, ...readStamp(data.getRecord(guid)?.prop(ticketProp("jira_hash", "Jira hash"))?.text()) });
+          out.push({ key, ...readStamp(data.getRecord(guid)?.prop(hashName)?.text()) });
         }
         return out;
       }, "rows"),
       /**
-       * Creates or updates the one record of a site plus key. A property is written only when
-       * `own.values` has it; a body part only when `rendered` has its markdown. The stamp is written
+       * Creates or updates the one record of a site plus key. A body part is written only when
+       * `rendered` has its markdown. The stamp is written
        * LAST, only after every part write succeeded: a failed write throws with the old stamp intact,
        * so plan() redoes the issue instead of skipping it on a half-written record (53o).
-       * @param {any} issue @param {{ hash: string, stamp?: string, values: Record<string, any> }} own @param {Record<string, string>} rendered
+       * @param {any} issue @param {{ hash: string, stamp?: string, summary: string }} own @param {Record<string, string>} rendered
        */
       upsert: /* @__PURE__ */ __name(async (issue, own, rendered) => {
         await ensureTickets();
@@ -2797,41 +3103,35 @@ ${token}`;
           ids.set(id, guid);
           ownRecords.add(guid);
         }
-        const set = /* @__PURE__ */ __name((fieldId, label, v2) => rec.prop(ticketProp(fieldId, label))?.set(v2), "set");
-        const v = own.values ?? {};
+        const set = /* @__PURE__ */ __name((fieldId, label, v) => rec.prop(ticketProp(fieldId, label))?.set(v), "set");
         set("jira_id", "Jira id", id);
         set("key", "Key", issue.key);
-        if ("summary" in v) rec.prop("title")?.set(v.summary ?? "");
-        const live2 = data.getRecord(rec.guid) ?? rec;
-        if (rendered && typeof rendered.fieldsMd === "string") await writePart(live2, "fields", rendered.fieldsMd);
-        if (rendered && typeof rendered.descriptionMd === "string") await writePart(live2, "description", rendered.descriptionMd);
-        if (rendered && typeof rendered.commentsMd === "string") await writePart(live2, "comments", rendered.commentsMd);
+        rec.prop("title")?.set(own.summary);
+        if (typeof rendered.fieldsMd === "string") await writePart(rec, "fields", rendered.fieldsMd);
+        if (typeof rendered.descriptionMd === "string") await writePart(rec, "description", rendered.descriptionMd);
+        if (typeof rendered.commentsMd === "string") await writePart(rec, "comments", rendered.commentsMd);
         set("jira_hash", "Jira hash", own.stamp ?? own.hash);
         return true;
       }, "upsert"),
       /** The record guid of a key on the current site, or null. @param {string} key */
       guidOf: /* @__PURE__ */ __name((key) => ids.get(ticketId(key)) ?? null, "guidOf"),
-      /** A copy of the id to guid map: callers may keep it. */
-      ids: /* @__PURE__ */ __name(() => new Map(ids), "ids"),
       /**
        * The daily orphan pass (kvl7.9): trashes a ticket record that no link-index entry (off ones too), no
        * result-note region key of this round, no upsert of this round for a target and no reference names.
        * A record goes only when its id was an orphan in the previous pass too, at most `max` trash calls
        * per pass, one at a time, and the round lock, the settled index, the entries and a getBackReferences
-       * of kind "line" (a ref or an embed in any live note) are checked right before each one. A trash counts
-       * when its record.updated event took the id out of the map; one with no event stays a candidate and is
-       * tried again next pass. The caller owns the gates of the round (a Stop, a failed read, linkAborted).
+       * of kind "line" (a ref or an embed in any live note) are checked right before each one. A trash whose
+       * record.updated event never took the id out of the map stays a candidate and is tried again next pass. The caller owns the gates of the round (a Stop, a failed read, linkAborted).
        * @param {{ regionKeys: Set<string>, skip: Set<string>, ownsRound: () => Promise<boolean>, max: number }} o
-       * @returns {Promise<{ trashed: number, candidates: number }>} `candidates` are the orphans of two passes in a row
        */
       trashOrphans: /* @__PURE__ */ __name(async ({ regionKeys, skip, ownsRound, max }) => {
-        if (!lines.settled() || !await ownsRound()) return { trashed: 0, candidates: 0 };
+        if (!lines.settled() || !await ownsRound()) return;
         const keyOf = /* @__PURE__ */ __name((id) => id.slice(id.lastIndexOf("/") + 1), "keyOf");
-        const named = /* @__PURE__ */ __name((key) => lines.namedKeys().has(key) || regionKeys.has(key) || skip.has(key), "named");
-        const orphans = [...ids.keys()].filter((id) => !named(keyOf(id)));
+        const named = /* @__PURE__ */ __name((key, known = lines.namedKeys()) => known.has(key) || regionKeys.has(key) || skip.has(key), "named");
+        const knownKeys = lines.namedKeys();
+        const orphans = [...ids.keys()].filter((id) => !named(keyOf(id), knownKeys));
         const ripe = orphans.filter((id) => orphanSeen.has(id));
         orphanSeen = new Set(orphans);
-        let trashed = 0;
         let tried = 0;
         for (const id of ripe) {
           if (tried >= max) break;
@@ -2855,13 +3155,56 @@ ${token}`;
             break;
           }
           for (let w = 0; w < 4 && ids.get(id) === guid; w++) await sleep(250);
-          if (ids.get(id) !== guid) trashed++;
         }
-        return { trashed, candidates: ripe.length };
       }, "trashOrphans")
     };
     const RESULT_MARKER_TEXT = "\u2014 Jira query results (updated by the plugin) \u2014";
     const resultLines = /* @__PURE__ */ __name((region) => region.cut < 0 ? [] : region.topLevel.slice(region.cut + 1).filter((i) => i.props?.[RESULT_META] != null), "resultLines");
+    const resultMarkers = /* @__PURE__ */ __name((region) => region.cut < 0 ? [] : region.topLevel.slice(region.cut).filter((i) => i === region.marker || i.props?.[MARKER_META] === "results"), "resultMarkers");
+    const resultTables = /* @__PURE__ */ __name((region) => {
+      const markers = new Set(resultMarkers(region).map((m) => m.guid));
+      return region.own.filter((i) => i.type === "table" && markers.has(i.parent_guid) && i.props?.[TABLE_META] != null);
+    }, "resultTables");
+    const shownSignature = /* @__PURE__ */ __name((region) => {
+      const tables = resultTables(region);
+      return tables.length === 1 && !resultLines(region).length ? String(tables[0].props[TABLE_META]) : "";
+    }, "shownSignature");
+    const readUntil = /* @__PURE__ */ __name(async (rec, seen, reads = 12) => {
+      let region = pluginRegion(await rec.getLineItems(false), rec.guid);
+      for (let n = 1; n < reads && !seen(region); n++) {
+        await sleep(750);
+        region = pluginRegion(await rec.getLineItems(false), rec.guid);
+      }
+      return region;
+    }, "readUntil");
+    const withMarker = /* @__PURE__ */ __name(async (rec, region) => {
+      if (region.marker) return region;
+      const after = region.topLevel.at(-1) ?? null;
+      announce(rec, after);
+      const made = await rec.createLineItem(null, after, "text", asSegs([{ type: "text", text: RESULT_MARKER_TEXT }]), { [MARKER_META]: "results" });
+      if (!made) throw new Error("the results marker line was not created");
+      region = await readUntil(rec, (r) => Boolean(r.marker));
+      if (!region.marker) throw new Error("the results marker line never became visible within 9 s");
+      return region;
+    }, "withMarker");
+    const deleteDoomed = /* @__PURE__ */ __name(async (rec, region, doomed) => {
+      if (!doomed.length) return;
+      const ids2 = new Set(doomed.map((l) => l.guid));
+      const held = [...region.byGuid.values()].filter((i) => ids2.has(i.guid) || ancestorsOf(i, region.byGuid).some((a) => ids2.has(a.guid)));
+      const now = pluginRegion(await rec.getLineItems(false), rec.guid);
+      const moved = new Set(doomed.filter((l) => l.type === "table" && now.byGuid.get(l.guid)?.parent_guid !== region.parentOf.get(l.guid)).map((l) => l.guid));
+      await deleteSubtrees(held.map((i) => now.byGuid.get(i.guid)).filter((i) => i && now.inRegion(i) && !moved.has(i.guid) && !ancestorsOf(i, now.byGuid).some((a) => moved.has(a.guid))), now.byGuid);
+    }, "deleteDoomed");
+    const noteWrites = /* @__PURE__ */ new Map();
+    const inTurn = /* @__PURE__ */ __name((noteGuid, write2) => {
+      const next = (noteWrites.get(noteGuid) ?? Promise.resolve()).then(write2, write2);
+      noteWrites.set(noteGuid, next);
+      const settled2 = /* @__PURE__ */ __name(() => {
+        if (noteWrites.get(noteGuid) === next) noteWrites.delete(noteGuid);
+      }, "settled");
+      next.then(settled2, settled2);
+      return next;
+    }, "inTurn");
     let embedsOk = false;
     const embedSelfCheck = /* @__PURE__ */ __name(async () => {
       try {
@@ -2895,32 +3238,38 @@ ${token}`;
        * false with embeds off, or when the line is not visible yet (the next write finds it).
        * @param {string} lineGuid @param {string | null} recordGuid @param {string} [noteGuid] the note of the line; read from the line when absent
        * @param {any} [held] the handle of a line the caller just made or read: a fresh line is not readable by guid yet, and the child goes below this handle
+       * @param {ReturnType<typeof pluginRegion>} [region] the caller's read of the note; read here when absent
        * @returns {Promise<boolean>} true when the line holds the embed
        */
-      ensure: /* @__PURE__ */ __name(async (lineGuid, recordGuid, noteGuid, held) => {
+      ensure: /* @__PURE__ */ __name(async (lineGuid, recordGuid, noteGuid, held, region) => {
         if (!embedsOk) return false;
         const line = held ?? await data.getLineItem(lineGuid);
         const rec = data.getRecord(noteGuid ?? line?.record?.guid ?? "");
         if (!line || !rec) return false;
-        const region = pluginRegion(await rec.getLineItems(false), rec.guid);
-        const ticketGuids = new Set(ids.values());
+        region ??= pluginRegion(await rec.getLineItems(false), rec.guid);
         const children = region.embedsOf(lineGuid);
         const [keep2, ...dupes] = children.filter((i) => i.props?.itemref === recordGuid);
-        const stale2 = children.filter((i) => i.props?.itemref !== recordGuid && ticketGuids.has(i.props?.itemref));
+        const stale2 = children.filter((i) => i.props?.itemref !== recordGuid && [...ids.values()].includes(i.props?.itemref));
         if (recordGuid && !keep2 && !await rec.createLineItem(line, null, "transclusion", null, { itemref: recordGuid })) throw new Error(`the embed line below ${lineGuid} was not created`);
         await deleteSubtrees([...dupes, ...stale2], region.byGuid);
         return true;
       }, "ensure")
     };
     const results = {
-      /** The result keys the note's region holds, display order; { gone: true } when the note is missing or trashed. No write. @param {string} noteGuid */
+      /** True when the note is missing or trashed; reads no line. @param {string} noteGuid */
+      gone: /* @__PURE__ */ __name((noteGuid) => !data.getRecord(noteGuid), "gone"),
+      /** The ticket keys the note's region holds, result lines in display order, then the keys of the tables; `lines` is the keys of the result lines alone; `signature` is the one of the shown table (shownSignature). { gone: true } when the note is missing or trashed. No write. @param {string} noteGuid */
       read: /* @__PURE__ */ __name(async (noteGuid) => {
         const rec = data.getRecord(noteGuid);
         if (!rec) return { gone: (
           /** @type {const} */
           true
         ) };
-        return { keys: [...new Set(resultLines(pluginRegion(await rec.getLineItems(false), noteGuid)).map((l) => String(l.props[RESULT_META])))] };
+        const region = pluginRegion(await rec.getLineItems(false), noteGuid);
+        const signature = shownSignature(region);
+        const tableKeys = resultTables(region).flatMap((t) => String(t.props[TABLE_KEYS_META] ?? "").split(" ").filter(Boolean));
+        const lines2 = resultLines(region).map((l) => String(l.props[RESULT_META]));
+        return { keys: [.../* @__PURE__ */ new Set([...lines2, ...tableKeys])], lines: lines2, ...signature ? { signature } : {} };
       }, "read"),
       /**
        * Makes the region hold exactly one link line per entry, in entry order, by diffing the region's
@@ -2930,10 +3279,11 @@ ${token}`;
        * top-level line without `jira.rkey` is read or written; the marker is appended after the last
        * top-level line when absent. An entry without a title keeps the shown title (a new line shows
        * the key until a title source supplies one). Deletes act on a re-read, so a line the user moved
-       * out of the region meanwhile stays (by7.1); a refused delete throws (by7.3).
+       * out of the region meanwhile stays (by7.1); a refused delete throws (by7.3). A table the
+       * plugin wrote goes too, so a list note never owns a table (kvl7.25).
        * @param {string} noteGuid @param {ResultEntry[]} entries
        */
-      write: /* @__PURE__ */ __name(async (noteGuid, entries2) => {
+      write: /* @__PURE__ */ __name((noteGuid, entries2) => inTurn(noteGuid, async () => {
         const rec = data.getRecord(noteGuid);
         if (!rec) return { gone: (
           /** @type {const} */
@@ -2941,68 +3291,97 @@ ${token}`;
         ) };
         const want = /* @__PURE__ */ new Map();
         for (const e of entries2) if (!want.has(e.key)) want.set(e.key, e);
-        let region = pluginRegion(await rec.getLineItems(false), noteGuid);
-        if (!region.marker) {
-          if (!want.size) return { keys: [], changed: 0 };
-          const made = await rec.createLineItem(null, region.topLevel.at(-1) ?? null, "text", asSegs([{ type: "text", text: RESULT_MARKER_TEXT }]), { [MARKER_META]: "results" });
-          if (!made) throw new Error("the results marker line was not created");
-          for (let w = 0; w < 12 && !region.marker; w++) {
-            region = pluginRegion(await rec.getLineItems(false), noteGuid);
-            if (!region.marker) await sleep(750);
-          }
-          if (!region.marker) throw new Error("the results marker line never became visible within 9 s");
-        }
+        const read = pluginRegion(await rec.getLineItems(false), noteGuid);
+        if (!read.marker && !want.size) return { keys: [], changed: 0 };
+        const region = await withMarker(rec, read);
         const keep2 = /* @__PURE__ */ new Map();
-        const doomed = [];
+        const doomed = resultTables(region);
         for (const l of resultLines(region)) {
           const k = String(l.props[RESULT_META]);
           if (want.has(k) && !keep2.has(k)) keep2.set(k, l);
           else doomed.push(l);
         }
-        const seq = [region.marker.guid, ...resultLines(region).filter((l) => keep2.get(String(l.props[RESULT_META])) === l).map((l) => l.guid)];
+        const kept = resultLines(region).filter((l) => keep2.get(String(l.props[RESULT_META])) === l);
+        const order = [...want.keys()];
+        const run = inPlace(kept.map((l) => order.indexOf(String(l.props[RESULT_META]))));
+        const stays = new Set(kept.filter((_, i) => run.has(i)));
         let changed = 0;
+        const created = [];
         const lineOf = /* @__PURE__ */ new Map();
         let prev = region.marker;
         for (const [key, e] of want) {
           const line = keep2.get(key);
           if (!line) {
+            announce(rec, prev);
             const made = await rec.createLineItem(null, prev, "text", asSegs(resultSegments({ title: e.title ?? key, url: e.url })), { [RESULT_META]: key });
             if (!made) throw new Error(`the result line of ${key} was not created`);
-            seq.splice(seq.indexOf(prev.guid) + 1, 0, made.guid);
             changed++;
+            created.push(made.guid);
             prev = made;
             lineOf.set(key, made);
             continue;
           }
           const next = resultSegments({ title: e.title ?? line.segments?.[0]?.text?.title ?? key, url: e.url });
           if (JSON.stringify(next) !== JSON.stringify(line.segments) && await replaceSegments(line.guid, next, line.segments)) changed++;
-          const at = seq.indexOf(line.guid);
-          if (seq[at - 1] !== prev.guid) {
+          if (!stays.has(line)) {
             const fresh = await data.getLineItem(line.guid);
             if (!fresh || !await fresh.move(null, prev)) throw new Error(`the result line of ${key} could not be moved`);
-            seq.splice(at, 1);
-            seq.splice(seq.indexOf(prev.guid) + 1, 0, line.guid);
             changed++;
           }
           prev = line;
           lineOf.set(key, line);
         }
-        const ticketGuids = new Set(ids.values());
         for (const [key, e] of want) {
           if (e.recordGuid === void 0) continue;
           const line = lineOf.get(key);
-          if (e.recordGuid === null && !region.embedsOf(line.guid).some((i) => ticketGuids.has(i.props?.itemref))) continue;
-          await embeds.ensure(line.guid, e.recordGuid, noteGuid, line);
+          await embeds.ensure(line.guid, e.recordGuid, noteGuid, line, region);
         }
-        if (doomed.length) {
-          const doomedIds = new Set(doomed.map((l) => l.guid));
-          const held = [...region.byGuid.values()].filter((i) => doomedIds.has(i.guid) || ancestorsOf(i, region.byGuid).some((a) => doomedIds.has(a.guid)));
-          const now = pluginRegion(await rec.getLineItems(false), noteGuid);
-          await deleteSubtrees(held.map((i) => now.byGuid.get(i.guid)).filter((i) => i && now.inRegion(i)), now.byGuid);
-          changed += doomed.length;
-        }
+        await deleteDoomed(rec, region, doomed);
+        changed += doomed.length;
+        if (created.length) await readUntil(rec, (r) => created.every((guid) => r.byGuid.has(guid)));
         return { keys: [...want.keys()], changed };
-      }, "write")
+      }), "write"),
+      /**
+       * Makes the region hold one native table of the plugin, as a child of its first marker (kvl7.25). An equal
+       * `signature` writes nothing. Otherwise the new table goes in and gets its signature and keys, then the
+       * plugin's older tables and the lines of a list go. A failed insert or tag removes the new table and keeps
+       * the old one, whose signature differs, so the next round writes again. Tables of the user stay (igx3).
+       * shortcut: a stop of the app between the insert and the tag (4 to 133 ms) leaves one untagged table, which
+       * counts as the user's, and a table the user makes or pastes under the marker in that window can be taken
+       * for the new one; upgrade when the SDK returns the lines an insert made.
+       * @param {string} noteGuid @param {string[]} keys the tickets of the rows @param {string} signature @param {string} md
+       */
+      writeTable: /* @__PURE__ */ __name((noteGuid, keys, signature, md) => inTurn(noteGuid, async () => {
+        const rec = data.getRecord(noteGuid);
+        if (!rec) return { gone: (
+          /** @type {const} */
+          true
+        ) };
+        const region = await withMarker(rec, pluginRegion(await rec.getLineItems(false), noteGuid));
+        if (shownSignature(region) === signature) return { keys, changed: 0 };
+        const doomed = [...resultTables(region), ...resultLines(region)];
+        const added = /* @__PURE__ */ __name((r) => r.own.filter((i) => i.type === "table" && i.parent_guid === region.marker.guid && i.props?.[TABLE_META] == null && !region.byGuid.has(i.guid)), "added");
+        let now = null;
+        tableWrites.set(noteGuid, true);
+        try {
+          if (!await rec.insertFromMarkdown(md, region.marker, null)) throw new Error("the result table was not written");
+          tableWrites.set(noteGuid, true);
+          now = await readUntil(rec, (r) => added(r).length > 0);
+          const tables = added(now);
+          if (tables.length !== 1) throw new Error(tables.length ? "the new result table could not be told apart from another new table" : "the new result table never became visible within 9 s");
+          if (!await tables[0].setMetaProperties({ [TABLE_META]: signature, [TABLE_KEYS_META]: keys.join(" ") })) throw new Error("the result table could not be marked");
+        } catch (e) {
+          try {
+            now ??= await readUntil(rec, () => true, 1);
+            const tables = added(now);
+            if (tables.length === 1) await deleteDoomed(rec, now, tables);
+          } catch {
+          }
+          throw e;
+        }
+        await deleteDoomed(rec, region, doomed);
+        return { keys, changed: 1 };
+      }), "writeTable")
     };
     let tickRead = null;
     const collectionsThisTick = /* @__PURE__ */ __name(() => {
@@ -3096,7 +3475,7 @@ ${token}`;
         if (!Array.isArray(item.segments)) continue;
         added += await indexLine(item);
       }
-      if (added) await state.clearLinksWatermark();
+      if (added) await state.setWatermark("links", null);
     }
     __name(reIndexRecord, "reIndexRecord");
     const isHiddenEvent = /* @__PURE__ */ __name((collectionGuid) => collectionGuid != null && hiddenGuids.has(collectionGuid), "isHiddenEvent");
@@ -3109,63 +3488,65 @@ ${token}`;
     __name(classify, "classify");
     const gated = /* @__PURE__ */ __name((fn) => (ev) => {
       const guid = ev.collectionGuid;
-      const run = /* @__PURE__ */ __name((e) => {
-        if (e.recordGuid && isHiddenEvent(e.collectionGuid)) ownRecords.add(e.recordGuid);
-        fn(e);
+      const run = /* @__PURE__ */ __name(() => {
+        if (ev.recordGuid && isHiddenEvent(ev.collectionGuid)) ownRecords.add(ev.recordGuid);
+        fn(ev);
       }, "run");
-      if (!guid || hiddenGuids.has(guid) || plainGuids.has(guid)) run(ev);
-      else guarded(classify(guid).then(() => run(ev)));
+      if (!guid || hiddenGuids.has(guid) || plainGuids.has(guid)) run();
+      else guarded(classify(guid).then(run));
     }, "gated");
     const subIds = [];
-    const listen = /* @__PURE__ */ __name((name, fn, options) => {
+    const listen = /* @__PURE__ */ __name((name, fn, options = { collection: "*" }) => {
       const id = (
         /** @type {any} */
         events.on(name, fn, options)
       );
       if (id != null) subIds.push(id);
     }, "listen");
-    const listenGated = /* @__PURE__ */ __name((name, fn, options) => listen(name, gated(fn), options), "listenGated");
+    const listenGated = /* @__PURE__ */ __name((name, fn) => listen(name, gated(fn)), "listenGated");
+    const listenData = /* @__PURE__ */ __name((name, fn) => listen(name, (ev) => {
+      if (ev.collectionGuid === dataCol?.getGuid() && ev.lineItemGuid) fn(ev.lineItemGuid, ev);
+    }), "listenData");
+    const listenUser = /* @__PURE__ */ __name((name, fn) => listenGated(name, (ev) => {
+      if (ev.source.isLocal && !isHiddenEvent(ev.collectionGuid) && ev.lineItemGuid) fn(ev.lineItemGuid, ev);
+    }), "listenUser");
+    const restored = /* @__PURE__ */ __name(async (guid) => {
+      let line = await data.getLineItem(guid);
+      for (let w = 0; w < 12 && !line; w++) {
+        await sleep(250);
+        line = await data.getLineItem(guid);
+      }
+      return line;
+    }, "restored");
     await resolveCollections();
     await rebuildIndex();
-    listen("lineitem.created", (ev) => {
-      if (ev.collectionGuid !== dataCol?.getGuid() || !ev.lineItemGuid) return;
-      const e = entryFrom(ev.lineItemGuid, ev.metaProperties);
+    listenData("lineitem.created", (guid, ev) => {
+      const e = entryFrom(guid, ev.metaProperties);
       if (e) putEntry(e);
-    }, { collection: "*" });
-    listen("lineitem.updated", (ev) => {
-      if (ev.collectionGuid !== dataCol?.getGuid() || !ev.lineItemGuid) return;
+    });
+    listenData("lineitem.updated", (guid, ev) => {
       const changed = ev.metaProperties;
       if (!changed || !(LINK_META in changed)) return;
-      const e = entryFrom(ev.lineItemGuid, changed);
+      const e = entryFrom(guid, changed);
       if (e) putEntry(e);
-      else guarded(removeWhere((x) => x.guid === ev.lineItemGuid));
-    }, { collection: "*" });
-    listen("lineitem.deleted", (ev) => {
-      if (ev.collectionGuid !== dataCol?.getGuid() || !ev.lineItemGuid) return;
-      guarded(removeWhere((x) => x.guid === ev.lineItemGuid));
-    }, { collection: "*" });
-    listen("lineitem.undeleted", (ev) => {
-      if (ev.collectionGuid !== dataCol?.getGuid() || !ev.lineItemGuid) return;
-      const guid = ev.lineItemGuid;
+      else guarded(removeWhere((x) => x.guid === guid));
+    });
+    listenData("lineitem.deleted", (guid) => guarded(removeWhere((x) => x.guid === guid)));
+    listenData("lineitem.undeleted", (guid) => {
       guarded((async () => {
-        const l = await data.getLineItem(guid);
+        const l = await restored(guid);
         const e = l ? entryFrom(l.guid, l.props) : null;
         if (e) putEntry(e);
       })());
-    }, { collection: "*" });
-    listenGated("lineitem.deleted", (ev) => {
-      if (!ev.source.isLocal || isHiddenEvent(ev.collectionGuid)) return;
-      const guid = ev.lineItemGuid;
-      if (!guid) return;
+    });
+    listenUser("lineitem.deleted", (guid) => {
       guarded(removeWhere((e) => !e.off && e.line === guid));
-      for (const e of entries.values()) if (e.off && e.line === guid && e.level) guarded(dropPin(e));
-    }, { collection: "*" });
-    listenGated("lineitem.updated", (ev) => {
-      if (!ev.source.isLocal || isHiddenEvent(ev.collectionGuid)) return;
-      const guid = ev.lineItemGuid;
-      if (!guid) return;
+      for (const e of entries.values()) if (e.off && e.line === guid && e.level) guarded(patchEntry(e, { level: void 0 }));
+    });
+    listenUser("lineitem.updated", (guid, ev) => {
       const edited = ev.getSegments();
       if (edited && lines.isSelfWrite(guid, edited)) return;
+      selfWrites.delete(guid);
       recentEdits.set(guid, true);
       if (!ev.hasSegments() || !edited) return;
       const present = /* @__PURE__ */ new Set();
@@ -3175,24 +3556,33 @@ ${token}`;
         present.add(k.key);
         if (!hostOf.has(k.key) || k.host === here) hostOf.set(k.key, k.host);
       }
+      const linked = edited.flatMap((s) => s.type === "linkobj" ? keysOf(s, here).map((k) => ({ key: k.key, title: typeof s.text?.title === "string" ? s.text.title : "" })) : []);
       guarded((async () => {
         await removeWhere((e) => e.line === guid && !present.has(e.key));
         for (const e of [...entries.values()]) {
-          const host = e.line === guid && e.level ? hostOf.get(e.key) : void 0;
+          const host = e.line === guid ? hostOf.get(e.key) : void 0;
           if (host && host !== (e.site ?? here)) await patchEntry(e, { site: host });
         }
+        for (const { key, title } of linked) {
+          const at = ekey(guid, key);
+          if (entries.has(at) || !sourceOf(key, title)) continue;
+          if (!await eligibleForPaste(guid)) break;
+          const source = sourceOf(key, title);
+          if (!source || entries.has(at) || attaching.has(at)) continue;
+          attaching.add(at);
+          dropped.delete(key);
+          try {
+            await add(guid, key, title, source.level);
+          } finally {
+            attaching.delete(at);
+          }
+        }
       })());
-    }, { collection: "*" });
-    listenGated("lineitem.undeleted", (ev) => {
-      if (!ev.source.isLocal || isHiddenEvent(ev.collectionGuid)) return;
-      const guid = ev.lineItemGuid;
-      if (!guid) return;
-      guarded(reIndexLine(guid).then((added) => added ? state.clearLinksWatermark() : void 0));
-    }, { collection: "*" });
-    listenGated("lineitem.moved", (ev) => {
-      if (!ev.source.isLocal || isHiddenEvent(ev.collectionGuid)) return;
-      const guid = ev.lineItemGuid;
-      if (!guid) return;
+    });
+    listenUser("lineitem.undeleted", (guid) => {
+      guarded(restored(guid).then(() => reIndexLine(guid)).then((added) => added ? state.setWatermark("links", null) : void 0));
+    });
+    listenUser("lineitem.moved", (guid) => {
       guarded((async () => {
         const line = await data.getLineItem(guid);
         if (!line) return;
@@ -3200,15 +3590,15 @@ ${token}`;
         const moved = /* @__PURE__ */ new Set([guid, ...(await line.getTreeContext()).descendants.map((d) => d.guid)]);
         for (const e of lines.index()) if (moved.has(e.line) && e.page !== page) await add(e.line, e.key, e.title);
       })());
-    }, { collection: "*" });
+    });
     listenGated("record.updated", (ev) => {
       guarded(syncRecordEvent(ev));
       if (!ev.source.isLocal || isHiddenEvent(ev.collectionGuid)) return;
       if (ev.trashed === true && ev.recordGuid) guarded(dropTrashedPage(ev.recordGuid));
       else if (ev.trashed === false && ev.recordGuid) guarded(reIndexRecord(ev.recordGuid));
-    }, { collection: "*" });
-    listenGated("record.created", (ev) => guarded(syncRecordEvent(ev)), { collection: "*" });
-    listen("record.moved", (ev) => guarded(syncRecordEvent(ev)), { collection: "*" });
+    });
+    listenGated("record.created", (ev) => guarded(syncRecordEvent(ev)));
+    listen("record.moved", (ev) => guarded(syncRecordEvent(ev)));
     let resolving = false;
     let resolveAgain = false;
     const reresolve = /* @__PURE__ */ __name(() => {
@@ -3249,8 +3639,8 @@ ${token}`;
         if (c) adopt(c.getConfiguration()?.custom);
       })());
     }, "adoptLower");
-    listen("collection.created", adoptLower, { collection: "*" });
-    listen("collection.updated", adoptLower, { collection: "*" });
+    listen("collection.created", adoptLower);
+    listen("collection.updated", adoptLower);
     const off = /* @__PURE__ */ __name(() => {
       for (const id of subIds) events.off?.(id);
     }, "off");
@@ -3265,6 +3655,10 @@ ${token}`;
   var PANEL_ID = "jira-settings";
   var FLASH_MS = 8e3;
   var WARN_ICON = "alert-triangle";
+  var QUERY_COMMANDS = { list: "jira-jql", table: "jira-table" };
+  var FILL = /* @__PURE__ */ Symbol.for("davdittrich.jira.fill");
+  var saveKey = /* @__PURE__ */ __name((guid) => /* @__PURE__ */ Symbol.for(`davdittrich.jira.save.${guid}`), "saveKey");
+  var changedQueries = /* @__PURE__ */ __name((from, to) => from.filter((a) => !to.some((b) => a.note === b.note && a.jql === b.jql && a.level === b.level && a.form === b.form)), "changedQueries");
   var DEFAULTS = (
     /** @type {Config} */
     { site: "", template: "%key% %summary% (%status%)", level: "minimal", targets: [], fields: DEFAULT_FIELDS }
@@ -3306,6 +3700,15 @@ ${token}`;
   }
   __name(readConfig, "readConfig");
   function describe(err) {
+    const query = (
+      /** @type {any} */
+      err?.query
+    );
+    return query ? `${errorLine(err)} (${redact(query, readAuth()?.token)})` : errorLine(err);
+  }
+  __name(describe, "describe");
+  var reason = /* @__PURE__ */ __name((text) => text.replace(/^Jira: /, ""), "reason");
+  function errorLine(err) {
     const raw = err && typeof err === "object" && "message" in err ? String(
       /** @type {any} */
       err.message
@@ -3330,12 +3733,12 @@ ${token}`;
         case "invalid-reply":
           return `Jira: the gateway sent an unexpected reply \u2014 try again later. ${safe}`;
         case "cloud-id":
-          return "Jira: cloud ID lookup failed \u2014 open Jira settings and paste the cloud ID.";
+          return "Jira: cloud ID lookup failed \u2014 open Jira settings and select Test connection.";
       }
     }
     return `Jira: ${safe}`;
   }
-  __name(describe, "describe");
+  __name(errorLine, "errorLine");
   function rememberCloudId(auth, jira) {
     if (auth.cloudId || !jira.cloudId || readAuth()?.cloudId) return;
     try {
@@ -3351,7 +3754,7 @@ ${token}`;
     /** @type {Config} */
     cfg = DEFAULTS;
     /** @type {Session} */
-    session = { issueCache: /* @__PURE__ */ new Map(), notFound: expiring(NOT_FOUND_TTL_MS), lastIssue: null, timeZone: null, authHalt: false, localCooldownUntil: 0, running: false };
+    session = { issueCache: /* @__PURE__ */ new Map(), notFound: expiring(NOT_FOUND_TTL_MS), lastIssue: null, timeZone: null, authHalt: false, auth: null, localCooldownUntil: 0, running: false };
     /** @type {Awaited<ReturnType<typeof openStore>> | null} */
     store = null;
     /** One pending Paste per line guid, reset by every keystroke event. @type {Map<string, ReturnType<typeof setTimeout>>} */
@@ -3380,7 +3783,19 @@ ${token}`;
     dropdown = null;
     /** This plugin's handle on the shared "!name args" line commands (kvl7.18); set by onLoad. @type {ReturnType<typeof createLineCommands> | null} */
     lineCommands = null;
+    /** True while a config save runs: a round must not write a note that it clears (4wvc), and a second save would overwrite it (ub82). */
+    saving = false;
     onLoad() {
+      const g = (
+        /** @type {any} */
+        globalThis
+      );
+      const key = saveKey(this.getGuid());
+      const save = /* @__PURE__ */ __name((next) => this.saveSettings(next), "save");
+      g[key] = save;
+      this.cleanup.push(() => {
+        if (g[key] === save) delete g[key];
+      });
       this.cfg = readConfig(this.getConfiguration());
       const auth = readAuth();
       const mismatch = this.siteMismatch();
@@ -3397,10 +3812,10 @@ ${token}`;
         this.dispatch(openSettings(this.owner(), panel, this.session));
       });
       this.dispatch(this.initStore());
-      const hiddenCol = /* @__PURE__ */ __name((g) => Boolean(this.store?.lines.isHidden(g)), "hiddenCol");
+      const hiddenCol = /* @__PURE__ */ __name((g2) => Boolean(this.store?.lines.isHidden(g2)), "hiddenCol");
       const isUserLine = /* @__PURE__ */ __name((ev) => Boolean(ev.source.isLocal && ev.lineItemGuid && !hiddenCol(ev.collectionGuid)), "isUserLine");
       const onPaste = /* @__PURE__ */ __name((ev) => {
-        if (isUserLine(ev)) this.schedulePaste(
+        if (isUserLine(ev)) this.armPaste(
           /** @type {string} */
           ev.lineItemGuid
         );
@@ -3412,11 +3827,16 @@ ${token}`;
         ), record: ev.recordGuid };
       }, "track");
       const idCreated = this.events.on("lineitem.created", (ev) => {
+        if (this.store?.lines.isOwnWrite(ev)) return;
         onPaste(ev);
         if (ev.type === "text") track(ev);
       }, { collection: "*" });
       const idUpdated = this.events.on("lineitem.updated", (ev) => {
-        if (ev.hasSegments()) {
+        if (ev.hasSegments() && !this.store?.lines.isSelfWrite(
+          /** @type {string} */
+          ev.lineItemGuid,
+          ev.getSegments() ?? []
+        )) {
           onPaste(ev);
           track(ev);
         }
@@ -3451,13 +3871,19 @@ ${token}`;
       });
       this.lineCommands = lineCommands;
       this.cleanup.push(() => lineCommands.off());
-      if (!lineCommands.register({ name: "jira", description: "embed a Jira ticket", run: /* @__PURE__ */ __name((args, line) => this.unloaded ? void 0 : this.dispatch(this.jiraCommand(args, line.guid)), "run") })) this.setStatus("Jira: !jira could not be registered");
-      if (!lineCommands.register({ name: "jira-jql", description: "list the tickets of a JQL query in this note", run: /* @__PURE__ */ __name((args, line) => this.unloaded ? void 0 : this.dispatch(this.jqlCommand(args, line)), "run") })) this.setStatus("Jira: !jira-jql could not be registered");
+      const typed = [
+        ["jira", "embed a Jira ticket", (args, line) => this.jiraCommand(args, line)],
+        [QUERY_COMMANDS.list, "list the tickets of a JQL query in this note", (args, line) => this.jqlCommand(args, line, "list")],
+        [QUERY_COMMANDS.table, "show the tickets of a JQL query in this note as a table", (args, line) => this.jqlCommand(args, line, "table")]
+      ];
+      for (const [name, description, fn] of typed) {
+        if (!lineCommands.register({ name, description, run: /* @__PURE__ */ __name((args, line) => this.unloaded ? void 0 : this.dispatch(fn(args, line)), "run") })) this.setStatus(`Jira: !${name} could not be registered`);
+      }
       const commands = [
         ["Jira: Refresh now", "refresh", () => this.dispatch(this.runRefresh(true))],
         // manual skips only the 10-minute age check
-        ["Jira: Import JQL\u2026", "search", () => this.dispatch(this.openSettings())],
-        // settings is where targets are added; the first import runs with the refresh cycle
+        ["Jira: Add a query\u2026", "search", () => this.dispatch(this.openSettings())],
+        // settings is where queries are added; the first import runs with the refresh cycle
         ["Jira: Settings", "settings", () => this.dispatch(this.openSettings())],
         ["Jira: Peek ticket", "eye", () => this.dispatch(this.peekTicket())],
         ["Jira: Embed ticket\u2026", "layout-cards", () => this.dispatch(this.openEmbedDropdown())],
@@ -3481,8 +3907,7 @@ ${token}`;
         } catch {
         }
       }, "attempt");
-      attempt(() => this.dropdown?.destroy());
-      this.dropdown = null;
+      attempt(() => this.closeDropdown());
       for (const undo of this.cleanup.splice(0)) attempt(undo);
       this.bar = null;
     }
@@ -3497,7 +3922,8 @@ ${token}`;
     /** @returns {{ text: string, ok: boolean }} the idle line before any refresh ran; only "ready" is no problem */
     initialStatus() {
       if (this.siteMismatch()) return { text: "Jira: the stored token belongs to a different site \u2014 open settings.", ok: false };
-      return readAuth()?.token ? { text: "Jira: ready", ok: true } : { text: "Jira: needs token \u2014 open settings.", ok: false };
+      if (!readAuth()?.token) return { text: "Jira: needs token \u2014 open settings.", ok: false };
+      return normalizeSite(this.cfg.site) ? { text: "Jira: ready", ok: true } : { text: "Jira: no site is saved \u2014 open Jira settings and select Save.", ok: false };
     }
     /**
      * The one writer of the status bar item. The message shows in full for FLASH_MS, then only the icon
@@ -3575,7 +4001,7 @@ ${token}`;
       if (!edit || !segs) return this.setStatus("Jira: type in the note first, then run Embed ticket again.", "keep");
       const anchor = this.ui.getActivePanel()?.getElement();
       if (!anchor) return this.setStatus("Jira: no open note to attach the ticket list to.", "keep");
-      const place = segs.every((s) => s.type === "text" && !String(s.text ?? "").trim()) ? { fill: edit.line } : { after: edit.line };
+      const place = segs.every((s) => s.type === "text" && !String(s.text ?? "").trim()) ? { fill: edit.line, seen: JSON.parse(JSON.stringify(segs)) } : { after: edit.line };
       const here = await this.keyOfActiveNote({ withRegion: false });
       const keys = "key" in here ? [here.key] : [];
       for (const r of await store.tickets.rows()) if (!keys.includes(r.key)) keys.push(r.key);
@@ -3598,21 +4024,23 @@ ${token}`;
      * The line command !jira KEY [minimal|extended|complete] (kvl7.18): KEY alone embeds at the default
      * level, KEY and a level (or any prefix of it, such as e) pin that level. Any other shape gives one
      * status line and no write; the embed itself is embedTicket, which owns every gate.
-     * @param {string} args @param {string} lineGuid
+     * @param {string} args @param {PluginLineItem} line
      */
-    async jiraCommand(args, lineGuid) {
-      const [key, level, ...extra] = args.split(/\s+/).filter(Boolean);
+    async jiraCommand(args, line) {
+      const [typed, level, ...extra] = args.split(/\s+/).filter(Boolean);
+      const key = typed?.toUpperCase();
       const full = levelFromWord(level);
       if (!isIssueKey(key) || extra.length || level !== void 0 && !full) return this.setStatus("Jira: use !jira KEY [minimal|extended|complete] (or m, e, c)", "keep");
+      const seen = JSON.parse(JSON.stringify(line.segments));
       return this.embedTicket(
         key,
-        { fill: lineGuid },
+        { fill: line.guid, seen },
         /** @type {Level | undefined} */
         full
       );
     }
     /**
-     * The argument parser of the query line command !jira-jql (kvl7.24): a first word
+     * The argument parser of the query line commands !jira-jql and !jira-table (kvl7.24): a first word
      * that is a query level or a prefix of one (e, c, m, d) is the level, the rest is the JQL; a
      * trailing word is always JQL. Null when no JQL remains.
      * @param {string} args @returns {{ level: QueryLevel, jql: string } | null}
@@ -3628,23 +4056,24 @@ ${token}`;
       ), jql } : null;
     }
     /**
-     * The line command !jira-jql [level] <JQL> (kvl7.24): the line becomes one code segment, so it never fires
-     * again and Paste never converts it, and the note's query becomes its target.
-     * @param {string} args @param {PluginLineItem} line
+     * The line commands !jira-jql (form "list") and !jira-table (form "table") [level] <JQL> (kvl7.24, kvl7.25): the
+     * line becomes one code segment, so it never fires again and Paste never converts it, and the note's query becomes its target.
+     * @param {string} args @param {PluginLineItem} line @param {Form} [form]
      */
-    async jqlCommand(args, line) {
+    async jqlCommand(args, line, form = "list") {
+      const name = QUERY_COMMANDS[form];
+      const seen = JSON.parse(JSON.stringify(line.segments));
       const store = this.store;
       if (!store) return this.setStatus("Jira: not ready yet \u2014 try again in a moment.");
       const note = line.record?.guid;
       if (!note || !await store.lines.eligibleForPaste(line.guid)) return this.setStatus("Jira: this line belongs to the plugin; type in a line of your own.", "keep");
       const query = this.parseQueryArgs(args);
-      if (!query) return this.setStatus("Jira: use !jira-jql [level] <JQL>", "keep");
-      const seen = await store.lines.readSegments(line.guid);
-      const code = `jira-jql ${args}`;
-      if (!seen || !await store.lines.replaceSegments(line.guid, [{ type: "code", text: code }], seen)) return this.setStatus("Jira: the line changed meanwhile; run the command again.");
+      if (!query) return this.setStatus(`Jira: use !${name} [level] <JQL>`, "keep");
+      const code = `${name} ${args}`;
+      if (!await store.lines.replaceSegments(line.guid, [{ type: "code", text: code }], seen)) return this.setStatus("Jira: the line changed meanwhile; run the command again.");
       let saved = false;
       try {
-        saved = await this.setNoteQuery(note, query);
+        saved = await this.setNoteQuery(note, { ...query, form });
       } finally {
         if (!saved) {
           const now = await store.lines.readSegments(line.guid).catch(() => null);
@@ -3654,46 +4083,45 @@ ${token}`;
     }
     /**
      * The one writer of note-line queries (kvl7.24): the note's target takes the query (its id stays), or a
-     * new target is added; one query per note. The config save reloads every device, and a round starts from checkPage.
-     * @param {string} note @param {{ jql: string, level: QueryLevel }} query @returns {Promise<boolean>}
+     * new target is added; one query per note. The config save reloads every device: this one's new instance runs a round at once, the others from checkPage.
+     * @param {string} note @param {{ jql: string, level: QueryLevel, form: Form }} query @returns {Promise<boolean>}
      */
-    async setNoteQuery(note, { jql, level }) {
-      const targets = this.cfg.targets.map((t) => ({ ...t }));
+    async setNoteQuery(note, { jql, level, form }) {
+      const cfg = readConfig(this.liveConf());
+      const { targets } = cfg;
       const at = targets.findIndex((t) => t.note === note);
-      if (at >= 0) targets[at] = { ...targets[at], jql, level };
-      else targets.push({ id: crypto.randomUUID(), jql, level, note });
-      if (!await this.saveSettings({ ...this.cfg, targets })) {
+      if (at >= 0) targets[at] = { ...targets[at], jql, level, form };
+      else targets.push({ id: crypto.randomUUID(), jql, level, note, form });
+      if (!await this.saveSettings({ ...cfg, targets })) {
         this.setStatus("Jira: the query could not be saved.");
         return false;
       }
-      if (at >= 0) this.setStatus("Jira: this note's query was replaced.", "ok");
       return true;
     }
     /**
      * The one owner of "a note's results go with its query" (kvl7.24, F24-1), run by saveSettings before the save for
-     * Settings Save and setNoteQuery alike: every note of `prev` whose query (jql, level) is not among `next`
+     * Settings Save and setNoteQuery alike: every note of `prev` whose query (jql, level, form) is not among `next`
      * unchanged — removed, replaced or re-noted — gets its result region emptied. After the save no round writes
      * a removed or left note again, so nothing else would. A store that is not open refuses the save.
      * @param {Target[]} prev @param {Target[]} next
      */
     async clearDroppedRegions(prev, next) {
-      const same = /* @__PURE__ */ __name((a, b) => a.note === b.note && a.jql === b.jql && a.level === b.level, "same");
-      const notes = new Set(prev.filter((t) => t.note && !next.some((n) => same(n, t))).map((t) => t.note));
+      const notes = new Set(changedQueries(prev, next).filter((t) => t.note).map((t) => t.note));
       if (!notes.size) return;
       if (!this.store) await this.initStore();
       const store = this.store;
       if (!store) throw new Error("the result notes could not be cleared: the plugin store is not open");
       for (const note of notes) await store.results.write(note, []);
     }
-    /** The targets the shared config holds now, read live. @returns {Target[]} */
-    storedTargets() {
-      return readConfig(this.getConfiguration()).targets;
+    /** The config that is stored now. A fresh handle, since an instance keeps the config of its load: a save reloads the plugin, but a Settings panel or a command of the old instance can still save (live probe, ub82). */
+    liveConf() {
+      return this.data.getPluginByGuid(this.getGuid())?.getConfiguration() ?? this.getConfiguration();
     }
     /**
      * The one owner of "write this ticket's link line and live embed here", for the palette command
-     * and the line command !jira KEY (kvl7.18). `place` is the empty line to fill or the line to write
-     * below. `level` is one of LEVELS or undefined (the default level, no pin).
-     * @param {string} key @param {{ fill: string } | { after: string }} place @param {Level} [level]
+     * and the line command !jira KEY (kvl7.18). `place` is the line to fill, with the segments it was
+     * chosen on (`seen`), or the line to write below. `level` is one of LEVELS or undefined (the default level, no pin).
+     * @param {string} key @param {{ fill: string, seen: any[] } | { after: string }} place @param {Level} [level]
      */
     async embedTicket(key, place, level) {
       const store = this.store;
@@ -3709,42 +4137,60 @@ ${token}`;
       try {
         let guid = store.tickets.guidOf(key);
         const row = guid ? (await store.tickets.rows()).find((r) => r.key === key) : void 0;
-        const needTitle = !this.session.issueCache.get(key)?.fields;
-        if (!guid || needTitle || level && stale(row, level, this.cfg.fields)) {
-          if (this.session.running) return this.setStatus("Jira: a refresh is already running.", "keep");
-          const auth = readAuth();
-          if (!auth || !gatesOpen({ now: Date.now(), hasToken: Boolean(auth.token), siteMismatch: this.siteMismatch(), authHalt: this.session.authHalt, localCooldownUntil: this.session.localCooldownUntil })) return this.setStatus("Jira: cannot reach Jira now \u2014 check the token and the site in Jira settings.");
+        const auth = sessionAuth(this.session);
+        let issue = this.session.issueCache.get(key);
+        const usable = Boolean(guid && issue?.fields && !(level && stale(row, level, this.cfg.fields)));
+        let problem = null;
+        let halted = false;
+        const blocked = this.blocked(null, auth);
+        if (blocked === "running") problem = ["Jira: busy with another request \u2014 run the command again in a moment.", "keep"];
+        else if (blocked || !auth) problem = [this.blockedLine(blocked ?? "no-token")];
+        else {
           this.session.running = true;
           held = true;
           const stillCurrent = /* @__PURE__ */ __name(() => readAuth()?.token === auth.token, "stillCurrent");
-          const jira = await this.owner().buildJira({ site: auth.site, token: auth.token, cloudId: auth.cloudId, cancelled: this.cancelSignal(auth) });
-          rememberCloudId(auth, jira);
-          const res = (
-            /** @type {any} */
-            await upsertNow({ jira, store, config: this.cfg, session: this.session, now: Date.now }, [key], levelUsed)
-          );
-          if (!(res.fetched instanceof Map)) {
-            const last = res.errors?.length ? res.errors[res.errors.length - 1] : null;
-            if (res.halted === "auth" && stillCurrent()) this.session.authHalt = true;
-            return isCancelled(last) ? void 0 : this.setStatus(last ? describe(last) : `Jira: could not fetch ${key}.`);
+          try {
+            this.setStatus(`Jira: fetching ${key}\u2026`, "keep");
+            const jira = await this.owner().buildJira({ site: auth.site, token: auth.token, cloudId: auth.cloudId, cancelled: this.cancelSignal(auth) });
+            rememberCloudId(auth, jira);
+            const res = (
+              /** @type {any} */
+              await upsertNow({ jira, store, config: this.cfg, session: this.session, now: Date.now }, [key], highestLevel([levelUsed, row?.level]))
+            );
+            if (!(res.fetched instanceof Map)) {
+              const last = res.errors?.length ? res.errors[res.errors.length - 1] : null;
+              halted = res.halted === "auth";
+              if (halted && stillCurrent()) this.session.authHalt = true;
+              if (isCancelled(last)) return;
+              problem = [last ? describe(last) : `Jira: could not fetch ${key}.`];
+            } else {
+              issue = res.fetched.get(key) ?? issue;
+              const last = res.errors.at(-1);
+              if (!res.fetched.has(key)) {
+                const unknown = !last || last instanceof JiraError && (last.kind === "bad-request" || last.kind === "missing");
+                problem = unknown ? [`Jira: ${key} was not found \u2014 check the key and that your token may see it.`, guid ? void 0 : "keep"] : [describe(last)];
+              } else if (res.failed.has(key)) problem = [`Jira: ${key} could not be stored.${last ? ` ${reason(describe(last))}` : ""}`];
+            }
+          } catch (e) {
+            problem = [describe(e)];
           }
-          if (!res.fetched.has(key) || res.failed.has(key)) return this.setStatus(`Jira: could not fetch and store ${key}.`);
-          guid = store.tickets.guidOf(key);
-          if (!guid) return this.setStatus(`Jira: no ticket record yet for ${key}`);
         }
-        const title = linkTitle(this.session.issueCache.get(key), this.cfg.template);
+        if (problem && (halted || !usable)) return this.setStatus(...problem);
+        guid = store.tickets.guidOf(key);
+        if (!guid) return this.setStatus(`Jira: no ticket record yet for ${key}`);
+        const title = linkTitle(issue, this.cfg.template);
         const segments = resultSegments({ title, url: browseUrl(site, key) });
         let handle2 = null;
         let lineGuid = at;
         if ("fill" in place) {
-          const fresh = await store.lines.readSegments(place.fill);
-          if (!fresh || !await store.lines.replaceSegments(place.fill, segments, fresh)) return this.setStatus("Jira: the line changed meanwhile; run Embed ticket again.");
+          if (!await store.lines.replaceSegments(place.fill, segments, place.seen)) return this.setStatus("Jira: the line changed meanwhile; run the command again.");
         } else {
           handle2 = await store.lines.insertAfter(place.after, segments);
           if (!handle2) return this.setStatus("Jira: the link line could not be written.");
           lineGuid = handle2.guid;
         }
-        if (!await store.lines.add(lineGuid, key, title, level)) return this.setStatus("Jira: link written but not indexed; re-index the note.");
+        if (!await store.lines.add(lineGuid, key, title, level)) return this.setStatus("Jira: the link was written but will not update \u2014 delete the line and try again.");
+        this.setStatus(problem ? `Jira: ${key} embedded from stored data \u2014 ${reason(problem[0])}` : `Jira: ${key} embedded.`, "keep");
         made = { lineGuid, handle: handle2, guid };
       } finally {
         if (held) this.session.running = false;
@@ -3774,7 +4220,13 @@ ${token}`;
         }
         this.store = store;
         this.cleanup.push(store.off);
-        this.dispatch(this.checkPage());
+        const g = (
+          /** @type {any} */
+          globalThis
+        );
+        const fill = !this.saving && FILL in g && g[FILL] === this.getGuid();
+        if (fill) delete g[FILL];
+        this.dispatch(fill ? this.runRefresh(true) : this.checkPage());
       } catch (e) {
         this.setStatus(describe(e));
       }
@@ -3786,9 +4238,7 @@ ${token}`;
     async checkPage() {
       const store = this.store;
       if (!store) return;
-      const panel = this.ui.getActivePanel();
-      if (!panel) return;
-      const rec = panel.getActiveRecord();
+      const rec = this.ui.getActivePanel()?.getActiveRecord();
       const holdsJiraData = Boolean(rec && (store.lines.index().some((e) => e.page === rec.guid) || this.cfg.targets.some((t) => t.note && t.note === rec.guid)));
       if (!holdsJiraData) return;
       await this.runRefresh(false);
@@ -3802,30 +4252,37 @@ ${token}`;
       if (!this.store && manual) await this.initStore();
       const store = this.store;
       if (!store) return;
-      const auth = readAuth();
+      const auth = sessionAuth(this.session);
       const round = manual ? null : await store.state.getRound();
-      const blocked = blockedBy({ now: Date.now(), round, running: this.session.running, authHalt: this.session.authHalt, hasToken: Boolean(auth?.token), siteMismatch: this.siteMismatch(), localCooldownUntil: this.session.localCooldownUntil });
+      const blocked = this.blocked(round, auth);
       if (blocked) {
         if (manual) this.setStatus(this.blockedLine(blocked), blocked === "running" ? "keep" : "problem");
         return;
       }
       if (!auth) return;
+      if (this.saving) {
+        if (manual) this.setStatus("Jira: a settings change is being saved; try again in a moment", "keep");
+        return;
+      }
       this.session.running = true;
       const stillCurrent = /* @__PURE__ */ __name(() => readAuth()?.token === auth.token, "stillCurrent");
+      const cfg = this.cfg;
+      const cancelled = this.cancelSignal(auth);
       try {
         this.setStatus("Jira: refreshing\u2026", "keep");
-        const jira = await this.owner().buildJira({ site: auth.site, token: auth.token, cloudId: auth.cloudId, cancelled: this.cancelSignal(auth) });
+        const jira = await this.owner().buildJira({ site: auth.site, token: auth.token, cloudId: auth.cloudId, cancelled: /* @__PURE__ */ __name(() => cancelled() || this.saving || this.cfg !== cfg, "cancelled") });
         rememberCloudId(auth, jira);
         const reconciled = await store.state.getReconciled();
         const nowMs = Date.now();
         const res = await refresh({ jira, store, config: this.cfg, session: this.session, now: Date.now, reconcile: Boolean(reconciled && nowMs - reconciled >= 864e5) });
         if (res.halted === "auth" && stillCurrent()) this.session.authHalt = true;
-        const last = res.errors?.length ? res.errors[res.errors.length - 1] : null;
-        if (!isCancelled(last)) this.setStatus(last ? describe(last) : `Jira: refreshed at ${new Date(nowMs).toLocaleTimeString()}`, last ? "problem" : "ok");
+        const last = res.errors?.filter((e) => !/** @type {any} */
+        e?.notice).at(-1) ?? res.errors?.at(-1) ?? null;
+        const more = (res.errors?.length ?? 0) > 1 ? ` (and ${/** @type {unknown[]} */
+        res.errors.length - 1} more)` : "";
+        if (!isCancelled(last)) this.setStatus(last ? `${describe(last)}${more}` : `Jira: refreshed at ${new Date(nowMs).toLocaleTimeString()}`, last ? "problem" : "ok");
       } catch (e) {
-        if (e instanceof JiraError && e.kind === "auth") {
-          if (stillCurrent()) this.session.authHalt = true;
-        } else if (e instanceof JiraError && !isCancelled(e)) {
+        if (e instanceof JiraError && !isCancelled(e)) {
           coolDown(this.session, Date.now() + cooldownMs(e));
         }
         if (!isCancelled(e)) this.setStatus(describe(e));
@@ -3833,7 +4290,11 @@ ${token}`;
         this.session.running = false;
       }
     }
-    /** The status line for a manual refresh that blockedBy() kept from starting. @param {NonNullable<ReturnType<typeof blockedBy>>} why */
+    /** blockedBy() is the one owner of every gate; a round and the Embed command give it the same facts. @param {number | null} round @param {ReturnType<typeof readAuth>} auth */
+    blocked(round, auth) {
+      return blockedBy({ now: Date.now(), round, running: this.session.running, authHalt: this.session.authHalt, hasToken: Boolean(auth?.token), hasSite: Boolean(normalizeSite(this.cfg.site)), siteMismatch: this.siteMismatch(), localCooldownUntil: this.session.localCooldownUntil });
+    }
+    /** The status line for a manual refresh or an Embed that blockedBy() kept from starting. @param {NonNullable<ReturnType<typeof blockedBy>>} why */
     blockedLine(why) {
       switch (why) {
         case "auth-halt":
@@ -3848,25 +4309,21 @@ ${token}`;
     }
     /**
      * A cleared or replaced token, a new site or cloud ID, or an unload stops a client before its next
-     * request (F-d359c20615 / F-ffcc3f16a2). The identity rule is device.js's identityChanged; an
+     * request (F-d359c20615 / F-ffcc3f16a2); a round stops at a config save too, see runRefresh. The identity rule is device.js's identityChanged; an
      * auth without a cloud ID compares site and token only, so storing the looked-up ID does not
      * cancel (thymer-jira-by7.7). @param {import("./src/device.js").Auth} auth
      */
     cancelSignal(auth) {
       return () => this.unloaded || identityChanged(readAuth(), normalizeSite(auth.site), auth.token, auth.cloudId);
     }
-    /** The one owner of the paste timer set: drops any pending timer for the line, then arms a new one. @param {string} lineGuid @param {number} restarts */
-    armPaste(lineGuid, restarts) {
+    /** The one owner of the paste timer set: drops any pending timer for the line, then arms a new one, so every keystroke event pushes the conversion back. @param {string} lineGuid @param {number} [restarts] */
+    armPaste(lineGuid, restarts = 0) {
       const pending = this.pasteTimers.get(lineGuid);
       if (pending) clearTimeout(pending);
       this.pasteTimers.set(lineGuid, setTimeout(() => {
         this.pasteTimers.delete(lineGuid);
         this.dispatch(runPaste(this.pasteDeps(), lineGuid, restarts));
       }, PASTE_DEBOUNCE_MS));
-    }
-    /** Restarts the idle wait for one line; every keystroke event pushes the conversion back. @param {string} lineGuid */
-    schedulePaste(lineGuid) {
-      this.armPaste(lineGuid, 0);
     }
     /**
      * The collaborators src/paste.js runs with (thymer-jira-4mg). Everything that can change
@@ -3901,24 +4358,55 @@ ${token}`;
     /** The members src/settings.js uses; `describe` and the client factory keep fetch out of it. */
     owner() {
       return {
-        cfg: /* @__PURE__ */ __name(() => this.cfg, "cfg"),
+        stored: /* @__PURE__ */ __name(() => readConfig(this.liveConf()), "stored"),
         buildJira: /* @__PURE__ */ __name((a) => connect({ site: a.site, token: a.token, cloudId: a.cloudId, pace: this.pace, cancelled: a.cancelled }), "buildJira"),
         // forwards the optional stop signal; settings passes none (Test connection runs on a typed token before writeAuth). fetch defaults to globalThis.fetch inside jira.js (thymer-jira-rv0)
-        saveSettings: /* @__PURE__ */ __name((next) => this.saveSettings(next), "saveSettings"),
-        storedTargets: /* @__PURE__ */ __name(() => this.storedTargets(), "storedTargets"),
+        saveSettings: /* @__PURE__ */ __name((next) => (
+          /** @type {any} */
+          globalThis[saveKey(this.getGuid())]?.(next) ?? this.saveSettings(next)
+        ), "saveSettings"),
         openNote: /* @__PURE__ */ __name(() => this.settingsNote, "openNote"),
         noteName: /* @__PURE__ */ __name((guid) => recordName(this.data, guid), "noteName"),
         describe,
         setStatus: /* @__PURE__ */ __name((text, tone) => this.setStatus(text, tone), "setStatus")
       };
     }
-    /** Persists the shared config, after the result regions of dropped queries are cleared; Thymer reloads every device when it changes. @param {Config} next */
+    /** Persists the shared config, after the result regions of dropped queries are cleared; Thymer reloads every device when it changes, so an unchanged config is not saved. Until then only the targets are current here, so an upsert in flight keeps its site. One save at a time: a second one throws, since a queued one would run after the reload, in an unloaded instance (ub82). A save that changes what notes show, or cuts a round short, marks the next instance to run one. @param {Config} next @returns {Promise<boolean>} */
     async saveSettings(next) {
       const me = this.data.getPluginByGuid(this.getGuid());
       if (!me) return false;
-      await this.clearDroppedRegions(this.storedTargets(), next.targets);
-      const conf = this.getConfiguration();
-      return await me.saveConfiguration({ ...conf, custom: { ...conf.custom ?? {}, site: next.site, template: next.template, level: next.level, targets: next.targets, fields: next.fields } }) !== false;
+      if (this.saving) throw new Error("another save is running; try again in a moment");
+      const current = this.liveConf();
+      if (JSON.stringify(readConfig(current)) === JSON.stringify(readConfig({ ...current, custom: next }))) {
+        this.session.authHalt = false;
+        const idle = this.initialStatus();
+        this.setStatus(idle.text, idle.ok ? "ok" : "problem");
+        this.dispatch(this.checkPage());
+        return true;
+      }
+      const busy = this.session.running;
+      this.saving = true;
+      try {
+        const stored = readConfig(this.liveConf()).targets;
+        await this.clearDroppedRegions(stored, next.targets);
+        const conf = this.liveConf();
+        const fill = busy || changedQueries(next.targets, stored).length > 0 || plainSettings(readConfig(conf)) !== plainSettings(readConfig({ ...conf, custom: next }));
+        const g = (
+          /** @type {any} */
+          globalThis
+        );
+        if (fill) g[FILL] = this.getGuid();
+        let saved = false;
+        try {
+          saved = await me.saveConfiguration({ ...conf, custom: { ...conf.custom ?? {}, site: next.site, template: next.template, level: next.level, targets: next.targets, fields: next.fields } }) !== false;
+        } finally {
+          if (fill && !saved) delete g[FILL];
+        }
+        if (saved) this.cfg = { ...this.cfg, targets: next.targets };
+        return saved;
+      } finally {
+        this.saving = false;
+      }
     }
   };
   return __toCommonJS(plugin_exports);

@@ -9,7 +9,9 @@ import { expiring, isHiddenData, openStore, recordName, rewriteAction } from "..
 
 /** openStore with no real waits: a save the fakes make is visible at once (ked). @type {typeof openStore} */
 const openNow = (data, events, deps) => openStore(data, events, { sleep: async () => {}, ...deps });
-import { fakeData } from "./fakes.js";
+import { refresh, upsertNow } from "../src/refresh.js";
+import { DEFAULT_FIELDS } from "../src/issue.js";
+import { fakeData, fakeJira, importTable, mkIssue } from "./fakes.js";
 
 /** The minimal-level field set provision() expects to find already present. */
 const MINIMAL_FIELDS = (/** @type {Record<string, boolean>} */ custom) => ({
@@ -44,8 +46,8 @@ const ticketsColSeed = (records = []) => ({ guid: "tickets-col", name: "Jira tic
 const ticketRec = (guid, key, props = {}) => ({ guid, name: key, props: { "Jira id": `${SITE}/${key}`, Key: key, ...props } });
 /** @param {string} key */
 const jiraIssue = (key) => ({ key, fields: {} });
-/** The shape owned() hands upsert: full hash, part hashes, stamp and values. @param {string} hash @param {{ description?: string, comments?: string }} [parts] @param {Record<string, any>} [values] */
-const own = (hash, parts = {}, values = { summary: "Sum", status: "To Do" }) => ({ hash, parts, stamp: [hash, parts.description ?? "", parts.comments ?? ""].join(" ").trim(), values });
+/** The shape owned() hands upsert: full hash, part hashes, stamp and title, plus any extra `values`. @param {string} hash @param {{ description?: string, comments?: string }} [parts] @param {{ summary: string } & Record<string, any>} [values] */
+const own = (hash, parts = {}, values = { summary: "Sum", status: "To Do" }) => ({ hash, parts, stamp: [hash, parts.description ?? "", parts.comments ?? ""].join(" ").trim(), ...values });
 
 /**
  * A store over a tickets collection holding `o.records`, plus `o.extra` collections, all wired with lines.
@@ -78,7 +80,7 @@ test("upsert writes the id, Key, title and stamp of one ticket record, and no St
   assert.equal(store.tickets.guidOf("B-2"), null);
 });
 
-test("upsert writes the title only when the owned values carry it and leaves old Status, Priority, Assignee and Jira URL properties alone", async () => {
+test("upsert writes the owned title and leaves old Status, Priority, Assignee and Jira URL properties alone", async () => {
   const { store, tcol } = await ticketStore({ records: [ticketRec("rec-1", "A-1", { title: "Old", Status: "Old", Priority: "Old", Assignee: "Ada", "Jira URL": "u" })] });
   await store.tickets.upsert(jiraIssue("A-1"), own("h2", {}, { summary: "New", status: "Done" }), {});
   assert.deepEqual(tcol.records[0].props, { "Jira id": "x.test/A-1", Key: "A-1", title: "New", Status: "Old", Priority: "Old", Assignee: "Ada", "Jira URL": "u", "Jira hash": "h2" });
@@ -98,11 +100,19 @@ test("the id map adopts records by the Jira id property only — a name is never
   assert.equal(tcol.records[0].props["Jira hash"], "h10");
 });
 
-test("the lowest guid wins a duplicated id and ids() hands out a copy", async () => {
+test("the lowest guid wins a duplicated id", async () => {
   const { store } = await ticketStore({ records: [ticketRec("g-b", "A-1"), ticketRec("g-a", "A-1"), ticketRec("g-c", "B-2")] });
   assert.equal(store.tickets.guidOf("A-1"), "g-a");
-  store.tickets.ids().clear();
-  assert.deepEqual([...store.tickets.ids()].sort(), [["x.test/A-1", "g-a"], ["x.test/B-2", "g-c"]]);
+  assert.equal(store.tickets.guidOf("B-2"), "g-c");
+});
+
+test("rows() reads the Jira hash label once for any number of records", async () => {
+  const { store, tcol } = await ticketStore({ records: [ticketRec("g-1", "AB-1"), ticketRec("g-2", "BC-2"), ticketRec("g-3", "CD-3")] });
+  let reads = 0;
+  const getConf = tcol.getConfiguration;
+  tcol.getConfiguration = () => (reads++, getConf());
+  assert.equal((await store.tickets.rows()).length, 3);
+  assert.equal(reads, 1, "the label is read before the loop, not once per record");
 });
 
 // The creation path keeps the production 1.5 s duplicate-dedup wait, so it outlives the 500 ms default.
@@ -157,7 +167,7 @@ test("one key upserted for two notes in two collections gives one record: one id
   assert.equal(creates, 1);
   assert.equal(userCreates, 0, "nothing is written into a user collection");
   assert.equal(tcol.records.length, 1);
-  assert.equal(store.tickets.ids().size, 1);
+  assert.equal(store.tickets.guidOf("A-1"), tcol.records[0].guid, "the one record holds the id");
 });
 
 test("a site switch gives a new record for the same key and leaves the old one untouched (6bm4)", async () => {
@@ -175,7 +185,7 @@ test("a site switch gives a new record for the same key and leaves the old one u
   setSite("x.test");
   assert.equal(store.tickets.guidOf("AB-1"), first.guid);
   assert.deepEqual(await store.tickets.rows(), [{ key: "AB-1", hash: "hx", parts: {}, level: undefined, setId: "" }]);
-  assert.deepEqual([...store.tickets.ids().keys()].sort(), ["x.test/AB-1", "y.test/AB-1"]);
+  assert.deepEqual(tcol.records.map((/** @type {any} */ r) => r.props["Jira id"]).sort(), ["x.test/AB-1", "y.test/AB-1"], "each site keeps its own record");
 });
 
 test("a renamed Jira id and Jira hash property keep identity and writes working across a reload (806b)", async () => {
@@ -255,7 +265,7 @@ test("isHiddenData identifies the plugin's own collections by marker, never by n
 // ---------------------------------------------------------------------------------------------
 
 /** One fake line's seed. `after` sets the placement like the SDK: undefined appends, null inserts first, a guid inserts right after that line (8b1a). @typedef {{ guid?: string, parentGuid?: string, type?: string, segments?: any[], props?: Record<string, any>, after?: string | null }} LineSeed */
-/** The withLines() result: a line API over one fakeData() seam. @typedef {object} LineSeam @property {Map<string, any>} byGuid @property {boolean} failInserts @property {string[]} writes every line write in order, "kind guid" (create, segments, move, delete, markdown) @property {(rec: any, o: LineSeed) => any} mkLine @property {(rec: any) => void} wireRec @property {(col: any) => void} wireCol */
+/** The withLines() result: a line API over one fakeData() seam. @typedef {object} LineSeam @property {Map<string, any>} byGuid @property {boolean} failInserts @property {((ev: any) => void) | null} created gets one local lineitem.created event per imported line that is no cell, after the insert promise resolved @property {string[]} writes every line write in order, "kind guid" (create, segments, move, delete, markdown) @property {(rec: any, o: LineSeed) => any} mkLine @property {(rec: any) => void} wireRec @property {(col: any) => void} wireCol */
 
 /**
  * Adds a line API over a fakeData() result: every record wired through wireCol() gets
@@ -281,7 +291,7 @@ function withLines(data) {
       props: { ...(o.props ?? {}) },
     };
     line.setMetaProperty = async (/** @type {string} */ k, /** @type {any} */ v) => ((line.props[k] = v), true);
-    line.setMetaProperties = async (/** @type {Record<string, any>} */ p) => (Object.assign(line.props, p), true);
+    line.setMetaProperties = async (/** @type {Record<string, any>} */ p) => (writes.push(`meta ${line.guid}`), Object.assign(line.props, p), true);
     line.setSegments = async (/** @type {any[]} */ s) => (writes.push(`segments ${line.guid}`), (line.segments = [...s]), true);
     /** The SDK's move: the line and its descendants leave and re-enter right after `afterItem` (null: first); a new parent of null makes it top level. */
     line.move = async (/** @type {any} */ newParent, /** @type {any} */ afterItem) => {
@@ -296,7 +306,15 @@ function withLines(data) {
       rec.__lines.splice(end, 0, ...block);
       return line;
     };
-    line.delete = async () => { writes.push(`delete ${line.guid}`); byGuid.delete(line.guid); const i = rec.__lines.indexOf(line); if (i >= 0) rec.__lines.splice(i, 1); return true; };
+    line.delete = async () => {
+      // A table, a row or a column refuses while one of its cells holds a line, and an empty one takes its cells along (probe row pzyi).
+      const kids = (/** @type {string} */ g) => rec.__lines.filter((/** @type {any} */ l) => l.parent_guid === g);
+      const along = line.type === "table" ? kids(line.guid) : /^table-(row|column)$/.test(line.type) ? kids(line.parent_guid).filter((/** @type {any} */ l) => l.type === "table-cell" && l.guid.includes(line.guid.slice(1))) : [];
+      if ([...along, ...(line.type === "table-cell" ? [line] : [])].some((l) => kids(l.guid).length)) return false;
+      writes.push(`delete ${line.guid}`);
+      for (const l of [line, ...along]) { byGuid.delete(l.guid); const i = rec.__lines.indexOf(l); if (i >= 0) rec.__lines.splice(i, 1); }
+      return true;
+    };
     line.getTreeContext = async () => {
       /** @type {any[]} */ const chain = [];
       let cur = byGuid.get(line.parent_guid);
@@ -321,11 +339,17 @@ function withLines(data) {
     // The fake honours the SDK's afterItem rule (null: insert as first child), so a test can catch a marker that lands above user notes (8b1a).
     rec.createLineItem = async (/** @type {any} */ parent, /** @type {any} */ afterItem, /** @type {any} */ type, /** @type {any[]} */ segments, /** @type {any} */ props) => { const l = mkLine(rec, { parentGuid: parent?.guid ?? "", type, segments: segments ?? [], props, after: afterItem ? afterItem.guid : null }); writes.push(`create ${l.guid}`); return l; };
     rec.__inserts = []; // every markdown written, in order
-    // The SDK's boolean result is what 53o checks; a written markdown becomes one line right after `afterItem`, so part rewrites can be told apart.
-    rec.insertFromMarkdown = async (/** @type {string} */ md, /** @type {any} */ _parent, /** @type {any} */ afterItem) => {
+    // The SDK's boolean result is what 53o checks; a written markdown becomes one line right after `afterItem`, so part rewrites can be told apart. A table becomes the lines of importTable, under `parent` and before its earlier children when there is one.
+    rec.insertFromMarkdown = async (/** @type {string} */ md, /** @type {any} */ parent, /** @type {any} */ afterItem) => {
       if (seam.failInserts) return false;
       rec.__inserts.push(md);
       writes.push("markdown");
+      if (md.startsWith("| ")) {
+        /** @type {any[]} */ const made = [];
+        importTable(md, (o) => { made.push(mkLine(rec, { ...o, parentGuid: o.parentGuid ?? parent?.guid ?? "", after: made.at(-1)?.guid ?? afterItem?.guid ?? null })); return made.at(-1); });
+        setTimeout(() => { for (const l of made) if (l.type !== "table-cell") seam.created?.({ lineItemGuid: l.guid, recordGuid: rec.guid, collectionGuid: "target-col", parentGuid: l.parent_guid, type: l.type, source: { isLocal: true } }); });
+        return true;
+      }
       mkLine(rec, { segments: [{ type: "text", text: md }], after: afterItem ? afterItem.guid : null });
       return true;
     };
@@ -336,7 +360,7 @@ function withLines(data) {
     col.createRecord = (/** @type {string} */ name) => { const g = origCreate(name); wireRec(col.records.find((/** @type {any} */ r) => r.guid === g)); return g; };
     for (const r of col.records) wireRec(/** @type {any} */ (r));
   }
-  /** @type {LineSeam} */ const seam = { byGuid, failInserts: false, writes, mkLine, wireRec, wireCol };
+  /** @type {LineSeam} */ const seam = { byGuid, failInserts: false, created: null, writes, mkLine, wireRec, wireCol };
   return seam;
 }
 
@@ -1035,7 +1059,7 @@ test("a part parent moved with its children after the snapshot keeps the whole s
 
 test("a child whose part parent moved under another line is not deleted (fadb)", async () => {
   const seed = [{ guid: "user-note" }, D_MARK, { guid: "p-1" }, { guid: "c-1", parentGuid: "p-1" }];
-  const { rec, seam } = await describeWithMove(seed, (rec, _user, seam, data) => {
+  const { seam } = await describeWithMove(seed, (rec, _user, seam, data) => {
     const get = data.getLineItem;
     let moved = false;
     data.getLineItem = async (/** @type {string} */ g) => {
@@ -1215,7 +1239,7 @@ test("duplicate state lines read and write one canonical line (22s.1)", async ()
   const store = await openNow(data, /** @type {any} */ ({ on: () => {} }), {});
   await store.state.setRound(300);
   assert.equal(await store.state.getRound(), 300);
-  await store.state.clearLinksWatermark();
+  await store.state.setWatermark("links", null);
   assert.equal(await store.state.getWatermark("links"), null);
 });
 
@@ -1524,7 +1548,11 @@ test("a watermark and its fingerprint are written in one call (765)", async () =
   line.setMetaProperty = (/** @type {string} */ k, /** @type {any} */ v) => (calls.push([k]), one(k, v));
   line.setMetaProperties = (/** @type {Record<string, any>} */ p) => (calls.push(Object.keys(p)), many(p));
   await store.state.setWatermark("t1", 5, "fp");
-  assert.deepEqual(calls, [["jira.wm.t1", "jira.fp.t1"]]);
+  assert.deepEqual(calls, [["jira.wm.t1", "jira.fp.t1", "jira.behind.t1"]]);
+  assert.deepEqual(await store.state.getWatermark("t1"), { wm: 5, fp: "fp" });
+  await store.state.setWatermark("t1", 5, "fp", 0);
+  assert.deepEqual(await store.state.getWatermark("t1"), { wm: 5, fp: "fp", behind: 0 }, "0 is a mark: from the start (5yr4)");
+  await store.state.setWatermark("t1", 5, "fp");
   assert.deepEqual(await store.state.getWatermark("t1"), { wm: 5, fp: "fp" });
 });
 
@@ -1644,8 +1672,8 @@ const entry = (k, title) => ({ key: k, url: rurl(k), ...(title === undefined ? {
 /** The one linkobj segment list of a result line. @param {string} k @param {string} title */
 const rsegs = (k, title) => [{ type: "linkobj", text: { link: rurl(k), title } }];
 
-/** A note holding `seed`, a store over it and the line seam. @param {LineSeed[]} seed */
-async function resultRig(seed) {
+/** A note holding `seed`, a store over it and the line seam. @param {LineSeed[]} seed @param {any} [events] */
+async function resultRig(seed, events = { on: () => {} }) {
   const dataCol = dataColSeed();
   const noteCol = targetColSeed();
   const data = /** @type {any} */ (fakeData([dataCol, noteCol]));
@@ -1654,7 +1682,7 @@ async function resultRig(seed) {
   seam.wireCol(noteCol);
   const note = noteCol.records[0];
   for (const o of seed) seam.mkLine(note, o);
-  const store = await openNow(data, /** @type {any} */ ({ on: () => {} }), { getSite: () => SITE });
+  const store = await openNow(data, events, { getSite: () => SITE });
   seam.writes.length = 0; // the startup self-check's own writes (kvl7.10)
   return { store, note, seam, data };
 }
@@ -1714,6 +1742,47 @@ test("new keys land in query order and a reordered list moves the lines instead 
   assert.ok(seam.writes.length > 0 && seam.writes.every((w) => w.startsWith("move ")), `only moves: ${seam.writes}`);
 });
 
+test("one entry that goes down or up a 50-line list costs one line move (dmkt)", async () => {
+  const { store, note, seam } = await resultRig([]);
+  const list = Array.from({ length: 50 }, (_, i) => entry(`A-${i}`, "T"));
+  await store.results.write("note-rec", list);
+  for (const { next, what } of [{ next: [...list.slice(1), list[0]], what: "first to last" }, { next: list, what: "last to first" }]) {
+    seam.writes.length = 0;
+    assert.equal((await store.results.write("note-rec", next)).changed, 1, what);
+    assert.equal(seam.writes.filter((w) => w.startsWith("move ")).length, 1, what);
+    assert.deepEqual(resultKeys(note), next.map((e) => e.key), what);
+  }
+});
+
+test("random reorders with new and gone keys end in the wanted order and move only the lines outside a longest kept run (dmkt)", async () => {
+  const { store, note, seam } = await resultRig([]);
+  let seed = 1;
+  const rnd = (/** @type {number} */ n) => (seed = (seed * 48271) % 2147483647) % n;
+  /** @type {string[]} */ let shown = [];
+  for (let round = 0; round < 100; round++) {
+    const pool = Array.from({ length: 10 }, (_, i) => `A-${i}`);
+    const keys = Array.from({ length: rnd(11) }, () => pool.splice(rnd(pool.length), 1)[0]);
+    // The longest run of kept lines that already is in wanted order, by the quadratic method.
+    const at = shown.map((k) => keys.indexOf(k)).filter((p) => p >= 0);
+    /** @type {number[]} */ const run = [];
+    for (const [i, p] of at.entries()) run[i] = 1 + Math.max(0, ...run.filter((_, j) => at[j] < p));
+    seam.writes.length = 0;
+    await store.results.write("note-rec", keys.map((k) => entry(k, "T")));
+    assert.deepEqual(resultKeys(note), keys, `round ${round}`);
+    assert.equal(seam.writes.filter((w) => w.startsWith("move ")).length, at.length - Math.max(0, ...run), `round ${round}: ${shown} to ${keys}`);
+    shown = keys;
+  }
+});
+
+test("a user line and a gone line between two kept lines cause no move (dmkt)", async () => {
+  const { store, note, seam } = await resultRig([]);
+  await store.results.write("note-rec", [entry("A-1", "T"), entry("A-2", "T"), entry("A-3", "T")]);
+  seam.mkLine(note, { guid: "between", after: resultLine(note, "A-1").guid, segments: [{ type: "text", text: "mine" }] });
+  seam.writes.length = 0;
+  await store.results.write("note-rec", [entry("A-1", "T"), entry("A-3", "T")]);
+  assert.deepEqual(seam.writes.filter((w) => w.startsWith("move ")), []);
+});
+
 test("a key that left the entries loses its line and child; a duplicate goes; a foreign line stays; a moved line keeps its child (kvl7.7)", async () => {
   const { store, note, seam } = await resultRig(USER_LINES);
   await store.results.write("note-rec", [entry("A-1", "T1"), entry("A-2", "T2")]);
@@ -1753,17 +1822,19 @@ test("a missing or trashed note answers { gone: true } and writes nothing (kvl7.
   const { store, seam, data } = await resultRig(USER_LINES);
   assert.deepEqual(await store.results.write("no-such-note", [entry("A-1", "T1")]), { gone: true });
   assert.deepEqual(await store.results.read("no-such-note"), { gone: true });
+  assert.deepEqual([store.results.gone("note-rec"), store.results.gone("no-such-note")], [false, true]);
   data.getRecord = () => null; // trash() makes getRecord answer null
+  assert.equal(store.results.gone("note-rec"), true);
   assert.deepEqual(await store.results.write("note-rec", [entry("A-1", "T1")]), { gone: true });
   assert.deepEqual(seam.writes, []);
 });
 
 test("results.read lists the keys of the region and writes nothing (kvl7.7)", async () => {
   const { store, seam } = await resultRig(USER_LINES);
-  assert.deepEqual(await store.results.read("note-rec"), { keys: [] });
+  assert.deepEqual(await store.results.read("note-rec"), { keys: [], lines: [] });
   await store.results.write("note-rec", [entry("A-1", "T1"), entry("A-2", "T2")]);
   seam.writes.length = 0;
-  assert.deepEqual(await store.results.read("note-rec"), { keys: ["A-1", "A-2"] });
+  assert.deepEqual(await store.results.read("note-rec"), { keys: ["A-1", "A-2"], lines: ["A-1", "A-2"] });
   assert.deepEqual(seam.writes, []);
 });
 
@@ -1806,6 +1877,422 @@ test("a result line above the marker and a keyless line below it are never read 
   assert.equal(seam.byGuid.get("foreign").parent_guid, "");
   const below = note.__lines.slice(note.__lines.findIndex((/** @type {any} */ l) => l.guid === "mk") + 1).filter((/** @type {any} */ l) => l.props[RKEY] != null);
   assert.deepEqual(below.map((/** @type {any} */ l) => l.props[RKEY]), ["Z-9", "A-1"], "Z-9 got its own new line below the marker");
+});
+
+// ---------------------------------------------------------------------------------------------
+// The table writer (thymer-jira-kvl7.25): one native table under the marker, replaced when its signature changes.
+// ---------------------------------------------------------------------------------------------
+
+/** The Markdown of a result table of `rows`: a key and a status each. @param {Array<[string, string]>} rows */
+const tmd = (rows) => ["| Key | Status |", "| --- | --- |", ...rows.map(([k, s]) => `| [${k}](${rurl(k)}) | ${s} |`)].join("\n");
+/** The marker line of a note. @param {any} note */
+const markerOf = (note) => note.__lines.find((/** @type {any} */ l) => l.props["jira.marker"] === "results");
+/** The tables of a note, each as its guid, its parent and its cell texts. @param {any} note */
+const tablesIn = (note) => note.__lines.filter((/** @type {any} */ l) => l.type === "table").map((/** @type {any} */ t) => {
+  const cells = note.__lines.filter((/** @type {any} */ l) => l.type === "table-cell" && l.parent_guid === t.guid).map((/** @type {any} */ c) => c.guid);
+  const texts = note.__lines.filter((/** @type {any} */ l) => cells.includes(l.parent_guid)).map((/** @type {any} */ l) => l.segments[0].text?.title ?? l.segments[0].text);
+  return { guid: t.guid, parent: t.parent_guid, texts };
+});
+/** Puts a user table of one cell into a note, below `parent` or at the end of the top level. @param {any} seam @param {any} note @param {string} [parent] */
+const userTable = (seam, note, parent = "") => importTable("| mine |\n| --- |", (o) => seam.mkLine(note, { ...o, parentGuid: o.parentGuid ?? parent }));
+
+test("the first table write makes the marker and one table under it, below the user's lines (kvl7.25)", async () => {
+  const { store, note } = await resultRig(USER_LINES);
+  const before = aboveMarker(note);
+  assert.deepEqual(await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]])), { keys: ["A-1"], changed: 1 });
+  assert.deepEqual(aboveMarker(note), before);
+  const tables = tablesIn(note);
+  assert.equal(tables.length, 1);
+  assert.equal(tables[0].parent, markerOf(note).guid);
+  assert.deepEqual(tables[0].texts, ["Key", "Status", "A-1", "To Do"]);
+  assert.deepEqual(await store.results.writeTable("no-such-note", ["A-1"], "s1", tmd([])), { gone: true });
+});
+
+test("an identical table write makes no SDK write (kvl7.25)", async () => {
+  const { store, seam } = await resultRig(USER_LINES);
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  seam.writes.length = 0;
+  assert.deepEqual(await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]])), { keys: ["A-1"], changed: 0 });
+  assert.deepEqual(seam.writes, []);
+});
+
+test("a changed value leaves exactly one table, the new one (kvl7.25)", async () => {
+  const { store, note, seam } = await resultRig(USER_LINES);
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  const old = tablesIn(note)[0].guid;
+  seam.writes.length = 0;
+  await store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]]));
+  const tables = tablesIn(note);
+  assert.deepEqual(tables.map((/** @type {any} */ t) => t.texts), [["Key", "Status", "A-1", "Done"]]);
+  assert.notEqual(tables[0].guid, old);
+  const kinds = seam.writes.map((w) => w.split(" ")[0]);
+  assert.deepEqual([kinds[0], kinds[1], kinds[2], kinds.at(-2), kinds.at(-1)], ["markdown", "meta", "delete", "delete", "delete"], "insert, tag, deletes");
+  assert.equal(note.__lines.filter((/** @type {any} */ l) => /^table/.test(l.type)).length, 1 + 2 + 2 + 4, "no row, column or cell of the old table is left");
+});
+
+test("a failed table insert keeps the old table and the next write repairs the note (kvl7.25)", async () => {
+  const { store, note, seam } = await resultRig(USER_LINES);
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  seam.failInserts = true;
+  await assert.rejects(store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]])), /table was not written/);
+  assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => t.texts.at(-1)), ["To Do"]);
+  assert.deepEqual(await store.results.read("note-rec"), { keys: ["A-1"], lines: [], signature: "s1" }, "the old table keeps its keys and its signature");
+  seam.failInserts = false;
+  await store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]]));
+  assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => t.texts.at(-1)), ["Done"]);
+});
+
+test("a stop during the deletes of a table write is repaired by the next write, also when the values went back (igx3)", async () => {
+  for (const [signature, status] of [["s2", "Done"], ["s1", "To Do"]]) {
+    const { store, note, seam } = await resultRig(USER_LINES);
+    await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+    const old = seam.byGuid.get(tablesIn(note)[0].guid);
+    const remove = old.delete;
+    old.delete = async () => { throw new Error("reload"); };
+    await assert.rejects(store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]])), /reload/);
+    old.delete = remove;
+    assert.equal(tablesIn(note).length, 2);
+    await store.results.writeTable("note-rec", ["A-1"], signature, tmd([["A-1", status]]));
+    assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => t.texts.at(-1)), [status], signature);
+  }
+});
+
+test("a stop between the table insert and the tag leaves one extra table and loses nothing (igx3)", async () => {
+  const { store, note } = await resultRig(USER_LINES);
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  const { insertFromMarkdown, getLineItems } = note;
+  note.insertFromMarkdown = async (/** @type {any[]} */ ...a) => { const ok = await insertFromMarkdown(...a); note.getLineItems = async () => { throw new Error("reload"); }; return ok; };
+  await assert.rejects(store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]])), /reload/);
+  Object.assign(note, { insertFromMarkdown, getLineItems });
+  assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => t.texts.at(-1)).sort(), ["Done", "To Do"]);
+  await store.results.writeTable("note-rec", ["A-1"], "s3", tmd([["A-1", "Closed"]]));
+  assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => t.texts.at(-1)).sort(), ["Closed", "Done"], "the untagged table counts as the user's");
+});
+
+test("a table insert that makes the table and then fails leaves only the old table (igx3)", async () => {
+  for (const end of [() => false, () => { throw new Error("lost reply"); }]) {
+    const { store, note } = await resultRig(USER_LINES);
+    await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+    const old = tablesIn(note);
+    const insert = note.insertFromMarkdown;
+    note.insertFromMarkdown = async (/** @type {any[]} */ ...a) => { await insert(...a); return end(); };
+    await assert.rejects(store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]])), /table was not written|lost reply/);
+    assert.deepEqual(tablesIn(note), old);
+  }
+});
+
+test("a refused or failing tag leaves only the old table (igx3)", async () => {
+  for (const tag of [async () => false, async () => { throw new Error("could not be marked"); }]) {
+    const { store, note, seam } = await resultRig(USER_LINES);
+    await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+    const old = tablesIn(note);
+    const insert = note.insertFromMarkdown;
+    note.insertFromMarkdown = async (/** @type {any[]} */ ...a) => {
+      const ok = await insert(...a);
+      for (const t of tablesIn(note)) if (t.guid !== old[0].guid) seam.byGuid.get(t.guid).setMetaProperties = tag;
+      return ok;
+    };
+    await assert.rejects(store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]])), /could not be marked/);
+    assert.deepEqual(tablesIn(note), old);
+  }
+});
+
+test("two new tables under the marker stop a table write, and nothing is deleted (data-loss guard, igx3)", async () => {
+  const { store, note, seam } = await resultRig(USER_LINES);
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  const insert = note.insertFromMarkdown;
+  note.insertFromMarkdown = async (/** @type {any[]} */ ...a) => { const ok = await insert(...a); userTable(seam, note, markerOf(note).guid); return ok; };
+  await assert.rejects(store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]])), /could not be told apart/);
+  assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => t.texts.at(-1)).sort(), ["Done", "To Do", "mine"]);
+});
+
+test("a user table added under the marker of a table note survives the next table write and a clear (data-loss guard, igx3)", async () => {
+  const { store, note, seam } = await resultRig(USER_LINES);
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  const mine = userTable(seam, note, markerOf(note).guid);
+  await store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]]));
+  assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => t.texts.at(-1)).sort(), ["Done", "mine"]);
+  await store.results.write("note-rec", []);
+  assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => t.guid), [mine.guid]);
+});
+
+test("a user table that moves under the marker during the insert is never tagged and never deleted (data-loss guard, igx3)", async () => {
+  const { store, note, seam } = await resultRig(USER_LINES);
+  const mine = userTable(seam, note);
+  const insert = note.insertFromMarkdown;
+  note.insertFromMarkdown = async (/** @type {any[]} */ ...a) => { const ok = await insert(...a); mine.parent_guid = markerOf(note).guid; return ok; };
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  assert.deepEqual(tableMeta(mine), []);
+  await store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]]));
+  await store.results.write("note-rec", []);
+  assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => t.guid), [mine.guid]);
+});
+
+test("a plugin table that the user moved out from under the marker survives later writes (data-loss guard, igx3)", async () => {
+  const { store, note, seam } = await resultRig(USER_LINES);
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  const old = tablesIn(note)[0].guid;
+  seam.byGuid.get(old).parent_guid = ""; // dragged to the top level below the marker
+  await store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]]));
+  await store.results.write("note-rec", []);
+  assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => [t.guid, t.texts.at(-1)]), [[old, "To Do"]]);
+});
+
+test("a failed insert still lets the next write remove the table (kvl7.25)", async () => {
+  const { store, note, seam } = await resultRig(USER_LINES);
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  seam.failInserts = true;
+  await assert.rejects(store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]])));
+  await store.results.write("note-rec", []);
+  assert.deepEqual(tablesIn(note), []);
+});
+
+test("a user table below the marker survives table writes and a clear (data-loss guard, kvl7.25)", async () => {
+  const { store, note, seam } = await resultRig(USER_LINES);
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  const mine = userTable(seam, note);
+  seam.writes.length = 0;
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  assert.deepEqual(seam.writes, [], "it does not count as the plugin's table");
+  await store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]]));
+  await store.results.write("note-rec", []);
+  assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => [t.guid, t.texts]), [[mine.guid, ["mine"]]]);
+});
+
+test("a user table under the marker of a list note survives list writes, table writes and a clear (data-loss guard, kvl7.25)", async () => {
+  const { store, note, seam } = await resultRig(USER_LINES);
+  await store.results.write("note-rec", [entry("A-1", "T1")]);
+  const mine = userTable(seam, note, markerOf(note).guid);
+  await store.results.write("note-rec", [entry("A-2", "T2")]);
+  await store.results.write("note-rec", []);
+  assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => t.guid), [mine.guid], "the list writer leaves it");
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  seam.writes.length = 0;
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  assert.deepEqual(seam.writes, [], "it does not count as the plugin's table");
+  await store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]]));
+  assert.equal(tablesIn(note).length, 2);
+  await store.results.write("note-rec", []);
+  assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => [t.guid, t.texts]), [[mine.guid, ["mine"]]]);
+});
+
+test("a table the user moved from under the marker between the two reads is not deleted (data-loss guard, kvl7.25)", async () => {
+  const { store, note } = await resultRig(USER_LINES);
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  const old = tablesIn(note)[0].guid;
+  const insert = note.insertFromMarkdown;
+  note.insertFromMarkdown = async (/** @type {any[]} */ ...a) => { const ok = await insert(...a); note.__lines.find((/** @type {any} */ l) => l.guid === old).parent_guid = ""; return ok; }; // dragged to the top level below the marker
+  await store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]]));
+  assert.deepEqual(tablesIn(note).find((/** @type {any} */ t) => t.guid === old)?.texts, ["Key", "Status", "A-1", "To Do"]);
+});
+
+test("a form switch leaves one form: a table write takes the list, a list write takes the table (kvl7.25)", async () => {
+  const { store, note, seam } = await resultRig(USER_LINES);
+  await store.results.write("note-rec", [entry("A-1", "T1"), entry("A-2", "T2")]);
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  assert.deepEqual(resultKeys(note), []);
+  assert.equal(tablesIn(note).length, 1);
+  await store.results.write("note-rec", [entry("A-2", "T2")]);
+  assert.deepEqual(resultKeys(note), ["A-2"]);
+  assert.deepEqual(tablesIn(note), []);
+  assert.deepEqual(await store.results.read("note-rec"), { keys: ["A-2"], lines: ["A-2"] }, "the meta went with the table");
+  seam.writes.length = 0;
+  await store.results.write("note-rec", [entry("A-2", "T2")]);
+  assert.deepEqual(seam.writes, [], "a list note pays nothing for it");
+});
+
+test("results.read returns the keys of a table note, and its signature only while the one table stands alone (kvl7.25)", async () => {
+  const { store, note, seam } = await resultRig(USER_LINES);
+  await store.results.writeTable("note-rec", ["A-1", "A-2"], "s1", tmd([["A-1", "x"], ["A-2", "y"]]));
+  seam.writes.length = 0;
+  assert.deepEqual(await store.results.read("note-rec"), { keys: ["A-1", "A-2"], lines: [], signature: "s1" });
+  assert.deepEqual(seam.writes, []);
+  userTable(seam, note, markerOf(note).guid);
+  assert.deepEqual(await store.results.read("note-rec"), { keys: ["A-1", "A-2"], lines: [], signature: "s1" }, "a user table beside it does not count");
+  importTable(tmd([]), (o) => seam.mkLine(note, { ...o, parentGuid: o.parentGuid ?? markerOf(note).guid })).props["jira.table"] = "s1";
+  assert.deepEqual(await store.results.read("note-rec"), { keys: ["A-1", "A-2"], lines: [] });
+});
+
+test("an unchanged round reads the note of an empty table query once (tqkg)", async () => {
+  const { store, note } = await resultRig(USER_LINES);
+  let reads = 0;
+  const get = note.getLineItems;
+  note.getLineItems = (/** @type {any[]} */ ...a) => (reads++, get.apply(note, a));
+  const config = { site: SITE, template: "%key%", level: "minimal", targets: [{ id: "t1", jql: "project = X", note: "note-rec", level: "minimal", form: "table" }] };
+  const session = { issueCache: new Map(), timeZone: "UTC" };
+  const res = await refresh(/** @type {any} */ ({ jira: fakeJira(), store, config, session, now: () => 1_000_000 }));
+  assert.equal(res.errors, undefined);
+  assert.equal(reads, 1);
+});
+
+/** A note with two results markers, each with a tagged table of its own key, as two devices leave it that wrote before they saw each other. */
+async function twoMarkers() {
+  const rig = await resultRig(USER_LINES);
+  await rig.store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  rig.seam.mkLine(rig.note, { guid: "mk2", props: { "jira.marker": "results" } });
+  const second = importTable(tmd([["B-2", "Done"]]), (o) => rig.seam.mkLine(rig.note, { ...o, parentGuid: o.parentGuid ?? "mk2" }));
+  Object.assign(second.props, { "jira.table": "s1", "jira.tablekeys": "B-2" });
+  return { ...rig, second };
+}
+/** The table meta values of a line, without the empty ones. @param {any} line */
+const tableMeta = (line) => ["jira.table", "jira.tablekeys"].map((k) => line.props[k]).filter((v) => v != null);
+
+test("two markers that each hold a plugin table come down to one table (nzes)", async () => {
+  const { store, note, seam } = await twoMarkers();
+  const read = /** @type {any} */ (await store.results.read("note-rec"));
+  assert.deepEqual([read.keys, read.signature], [["A-1", "B-2"], undefined], "the keys of both, and no whole table");
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => [t.parent, t.texts]), [[markerOf(note).guid, ["Key", "Status", "A-1", "To Do"]]]);
+  assert.deepEqual(tableMeta(seam.byGuid.get("mk2")), [], "the second marker line stays, and holds no table meta");
+  seam.writes.length = 0;
+  assert.deepEqual(await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]])), { keys: ["A-1"], changed: 0 });
+  assert.deepEqual(seam.writes, []);
+  const cleared = await twoMarkers();
+  await cleared.store.results.write("note-rec", []);
+  assert.deepEqual(tablesIn(cleared.note), []);
+  assert.deepEqual(cleared.note.__lines.flatMap(tableMeta), []);
+});
+
+test("a user table under a second marker survives a table write and a clear, alone and beside a table of the plugin (data-loss guard, nzes)", async () => {
+  for (const beside of [false, true]) {
+    const { store, note, seam } = await resultRig(USER_LINES);
+    await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+    const second = seam.mkLine(note, { props: { "jira.marker": "results" } });
+    const mine = userTable(seam, note, second.guid);
+    if (beside) Object.assign(userTable(seam, note, second.guid).props, { "jira.table": "s9", "jira.tablekeys": "B-2" });
+    await store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]]));
+    assert.equal(tablesIn(note).length, 2);
+    await store.results.write("note-rec", []);
+    assert.deepEqual(tablesIn(note).map((/** @type {any} */ t) => [t.guid, t.texts]), [[mine.guid, ["mine"]]]);
+  }
+});
+
+test("a table the user moved from under a second marker between the two reads is not deleted (data-loss guard, nzes)", async () => {
+  const { store, note, second } = await twoMarkers();
+  const insert = note.insertFromMarkdown;
+  note.insertFromMarkdown = async (/** @type {any[]} */ ...a) => { const ok = await insert(...a); second.parent_guid = markerOf(note).guid; return ok; };
+  await store.results.writeTable("note-rec", ["A-1"], "s2", tmd([["A-1", "Done"]]));
+  assert.deepEqual(tablesIn(note).find((/** @type {any} */ t) => t.guid === second.guid)?.texts, ["Key", "Status", "B-2", "Done"]);
+});
+
+/** Holds the first call of `note[method]` that `held` accepts until the test lets it go. @param {any} note @param {string} method @param {(...a: any[]) => boolean} [held] */
+function hold(note, method, held = () => true) {
+  const real = note[method];
+  /** @type {() => void} */ let go = () => {};
+  const gate = new Promise((r) => { go = () => r(undefined); });
+  /** @type {Promise<void>} */ const reached = new Promise((r) => {
+    note[method] = async (/** @type {any[]} */ ...a) => {
+      if (held(...a)) { note[method] = real; r(); await gate; }
+      return real(...a);
+    };
+  });
+  return { reached, go };
+}
+
+test("a clear that starts while a table insert waits leaves no plugin table (4wvc)", async () => {
+  const { store, note } = await resultRig(USER_LINES);
+  const insert = hold(note, "insertFromMarkdown");
+  const table = store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  await insert.reached;
+  const clear = store.results.write("note-rec", []);
+  await tick();
+  insert.go();
+  await Promise.all([table, clear]);
+  assert.deepEqual(tablesIn(note), []);
+});
+
+test("a clear that starts while a list write creates a line leaves no result line, also when the read shows the line late (4wvc)", async () => {
+  const { store, note } = await resultRig(USER_LINES);
+  const create = hold(note, "createLineItem", (_p, _a, _t, _s, props) => props?.[RKEY] != null);
+  const list = store.results.write("note-rec", [entry("A-1", "T1")]);
+  await create.reached;
+  const clear = store.results.write("note-rec", []);
+  await tick();
+  let late = 1; // the first read after the create misses the line
+  note.getLineItems = async () => note.__lines.filter((/** @type {any} */ l) => l.props[RKEY] == null || late-- <= 0);
+  create.go();
+  await Promise.all([list, clear]);
+  assert.deepEqual(resultKeys(note), []);
+});
+
+test("a failed write does not block the next write of the note (4wvc)", async () => {
+  const { store, note, seam } = await resultRig(USER_LINES);
+  const insert = hold(note, "insertFromMarkdown");
+  seam.failInserts = true;
+  const failed = assert.rejects(store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]])), /not written/);
+  await insert.reached;
+  const list = store.results.write("note-rec", [entry("A-2", "T2")]);
+  insert.go();
+  await failed;
+  assert.deepEqual(await list, { keys: ["A-2"], changed: 1 });
+  assert.deepEqual(resultKeys(note), ["A-2"]);
+});
+
+test("the ticket links in the cells enter no index and refuse Paste (kvl7.25)", async () => {
+  const ev = captureEvents();
+  const { store, note } = await resultRig([{ guid: "u1", segments: [{ type: "linkobj", text: { link: rurl("BC-1"), title: "mine" } }] }], ev.events);
+  await store.results.writeTable("note-rec", ["AB-1"], "s1", tmd([["AB-1", "To Do"]]));
+  const link = note.__lines.find((/** @type {any} */ l) => l.segments[0]?.text?.title === "AB-1");
+  assert.equal(link.segments[0].type, "linkobj");
+  assert.equal(await store.lines.eligibleForPaste(link.guid), false);
+  ev.fire("lineitem.undeleted", { collectionGuid: "target-col", recordGuid: "note-rec", lineItemGuid: link.guid, source: { isLocal: true } });
+  ev.fire("record.updated", { collectionGuid: "target-col", recordGuid: "note-rec", trashed: false, source: { isLocal: true } }); // a restore indexes the note's links
+  await tick();
+  assert.deepEqual(store.lines.index().map((e) => e.key), ["BC-1"]);
+});
+
+test("the created events of a table write are known for five seconds, and a user's own line never is (kvl7.25)", async () => {
+  const now = Date.now;
+  let later = 0;
+  Date.now = () => now() + later; // before the store opens: its clocks hold this function
+  const { store, seam } = await resultRig(USER_LINES).finally(() => { Date.now = now; });
+  /** @type {any[]} */ const seen = [];
+  seam.created = (ev) => seen.push(ev);
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  assert.equal(seen.length, 0, "they arrive after the write resolved");
+  await tick();
+  assert.equal(seen.length, 1 + 2 + 2 + 4);
+  assert.ok(seen.every((ev) => store.lines.isOwnWrite(ev)));
+  const cellLine = seen.find((ev) => ev.type === "text");
+  assert.ok(seen.every((ev) => store.lines.isSelfWrite(ev.lineItemGuid, [])), "Thymer sends an updated event with segments for each new line too (ltg9)");
+  assert.equal(store.lines.isOwnWrite({ ...cellLine, recordGuid: "other-note" }), false, "a cell of another note");
+  assert.equal(store.lines.isOwnWrite({ ...cellLine, parentGuid: null }), false, "a top-level line");
+  assert.equal(store.lines.isOwnWrite({ ...cellLine, parentGuid: "u1" }), false, "a nested line");
+  later = 5_000;
+  assert.equal(store.lines.isOwnWrite(cellLine), false, "five seconds later a cell is the user's");
+});
+
+test("a slow table insert does not shorten the five seconds of its created events (j28w)", async () => {
+  const now = Date.now;
+  let later = 0;
+  Date.now = () => now() + later;
+  const { store, note, seam } = await resultRig(USER_LINES).finally(() => { Date.now = now; });
+  const insert = note.insertFromMarkdown;
+  note.insertFromMarkdown = async (/** @type {any[]} */ ...a) => { const ok = await insert(...a); later = 6_000; return ok; };
+  /** @type {any[]} */ const seen = [];
+  seam.created = (ev) => seen.push(ev);
+  await store.results.writeTable("note-rec", ["A-1"], "s1", tmd([["A-1", "To Do"]]));
+  await tick();
+  assert.ok(seen.length > 0 && seen.every((ev) => store.lines.isOwnWrite(ev)));
+});
+
+test("the created events of a result write are known once for five seconds, and a user's own line never is (m7p8)", async () => {
+  const now = Date.now;
+  let later = 0;
+  Date.now = () => now() + later;
+  const { store, note } = await resultRig(USER_LINES).finally(() => { Date.now = now; });
+  /** @type {any[]} */ const seen = [];
+  const create = note.createLineItem;
+  note.createLineItem = async (/** @type {any[]} */ ...a) => { seen.push({ recordGuid: note.guid, afterGuid: a[1]?.guid ?? null, type: a[2] }); const made = await create(...a); seen.at(-1).lineItemGuid = made.guid; return made; };
+  await store.results.write("note-rec", [entry("A-1", "T1"), entry("A-2", "T2")]);
+  assert.equal(seen.length, 3, "the marker and two result lines");
+  assert.equal(store.lines.isOwnWrite({ ...seen[0], afterGuid: "u1" }), false, "a user line after another line of the note");
+  assert.equal(store.lines.isOwnWrite({ ...seen[0], recordGuid: "other-note" }), false, "the same place in another note");
+  assert.deepEqual(seen.slice(0, 2).map((ev) => store.lines.isOwnWrite(ev)), [true, true]);
+  assert.deepEqual([seen[0].lineItemGuid, seen[1].lineItemGuid, "u1"].map((g) => store.lines.isSelfWrite(g, [])), [true, true, false], "the updated event that Thymer sends after each created one (ltg9)");
+  assert.equal(store.lines.isOwnWrite(seen[0]), false, "a second line at that place is the user's");
+  later = 5_000;
+  assert.equal(store.lines.isOwnWrite(seen[2]), false, "five seconds later the place is the user's");
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -1861,7 +2348,7 @@ const USER_LINK = { guid: "u2", segments: [{ type: "linkobj", text: { link: "htt
 for (const [shape, bodyParent] of BODY_PARENTS) {
   test(`an embedded record's marker and link lines are no region and no user lines, body ${shape} (kvl7.13)`, async () => {
     const { store, fire } = await embedRig(bodyParent, [USER_LINK]);
-    assert.deepEqual(await store.results.read("note-rec"), { keys: [] }, "no marker is found in the read");
+    assert.deepEqual(await store.results.read("note-rec"), { keys: [], lines: [] }, "no marker is found in the read");
     assert.equal(await store.lines.eligibleForPaste("u2"), true, "the user line below the embed stays a user line");
     fire("record.updated", { collectionGuid: "target-col", recordGuid: "note-rec", trashed: false, source: { isLocal: true } });
     await tick();
@@ -2081,8 +2568,33 @@ test("a null record guid in a results write removes the card of a kept line; a l
   reads = 0;
   seam.writes.length = 0;
   await store.results.write("note-rec", [{ ...entry("A-1", "T"), recordGuid: null }, { ...entry("A-2", "T"), recordGuid: null }]);
-  assert.equal(reads, base, "no card under a kept line, a new line has none: no second read");
+  assert.equal(reads, base + 1, "no card under a kept line, a new line has none: only the read that finds the new line (4wvc)");
   assert.deepEqual(note.__lines.filter((/** @type {any} */ l) => l.type === "transclusion"), [], "a new line gets no card");
+});
+
+for (const n of [2, 3]) {
+  test(`a result write with ${n} cards reads the note at most 3 times the first time and once unchanged (9woz)`, async () => {
+    const { store, note } = await embedWriteRig();
+    const entries = [1, 2, 3].slice(0, n).map((i) => withRec(`A-${i}`, `tk-${i}`));
+    let reads = 0;
+    const get = note.getLineItems;
+    note.getLineItems = (/** @type {any[]} */ ...a) => (reads++, get.apply(note, a));
+    await store.results.write("note-rec", entries);
+    assert.ok(reads <= 3, `first write: ${reads} reads`);
+    assert.equal(note.__lines.filter((/** @type {any} */ l) => l.type === "transclusion").length, n);
+    reads = 0;
+    await store.results.write("note-rec", entries);
+    assert.equal(reads, 1, "unchanged write");
+  });
+}
+
+test("a card the user moves after the write has read the note is not deleted (9woz)", async () => {
+  const { store, note, seam } = await embedWriteRig({ note: [...embedNote("tk-2"), { guid: "u", segments: [{ type: "text", text: "mine" }] }] });
+  const get = note.getLineItems;
+  let n = 0;
+  note.getLineItems = async () => { const all = (await get()).map((/** @type {any} */ l) => Object.assign(Object.create(l), { parent_guid: l.parent_guid })); if (n++ === 0) seam.byGuid.get("e1").parent_guid = "u"; return all; };
+  await store.results.write("note-rec", [withRec("A-1", "tk-1")]);
+  assert.equal(seam.byGuid.has("e1"), true);
 });
 
 test("an entry without a record guid writes no embed and deletes none (kvl7.10)", async () => {
@@ -2140,9 +2652,9 @@ const lineRef = { record: { guid: "user-note" }, kind: "line", lineItemGuid: "em
 
 test("a key no source names is trashed on the second consecutive pass, not the first (kvl7.9)", async () => {
   const { pass, trashed, store } = await orphanRig(recsOf(["A-1"]));
-  assert.deepEqual(await pass(), { trashed: 0, candidates: 0 });
+  await pass();
   assert.deepEqual(trashed, [], "the first sighting trashes nothing");
-  assert.deepEqual(await pass(), { trashed: 1, candidates: 1 });
+  await pass();
   assert.deepEqual(trashed, ["r-A-1"]);
   assert.equal(store.tickets.guidOf("A-1"), null, "the trash event took the id out of the map");
 });
@@ -2191,24 +2703,24 @@ for (const [name, hang] of /** @type {Array<[string, (t: any, wait: Promise<void
     rig.fire("reload", {});
     await tick();
     assert.equal(rig.store.lines.settled(), false);
-    assert.deepEqual(await rig.pass(), { trashed: 0, candidates: 0 });
+    await rig.pass();
     assert.deepEqual(rig.trashed, []);
     release();
     await tick();
     assert.equal(rig.store.lines.settled(), true);
-    assert.deepEqual(await rig.pass(), { trashed: 1, candidates: 1 }, "the sighting before the reload still counts");
+    await rig.pass();
+    assert.deepEqual(rig.trashed, ["r-A-1"], "the sighting before the reload still counts");
   });
 }
 
 test("a round lock lost at the start or between two trashes stops the pass (F2, kvl7.9)", async () => {
   const { pass, trashed } = await orphanRig(recsOf(["A-1", "B-2", "C-3"]));
   await pass();
-  assert.deepEqual(await pass({ ownsRound: async () => false }), { trashed: 0, candidates: 0 });
+  await pass({ ownsRound: async () => false });
   assert.deepEqual(trashed, [], "lost before the first trash");
   let asked = 0;
-  const res = await pass({ ownsRound: async () => ++asked <= 2 }); // the start and the first trash
+  await pass({ ownsRound: async () => ++asked <= 2 }); // the start and the first trash
   assert.deepEqual(trashed, ["r-A-1"], "lost before the second trash");
-  assert.equal(res.trashed, 1);
 });
 
 test("a back reference of kind line vetoes a trash; a property reference does not; a throw vetoes (kvl7.9)", async () => {
@@ -2222,7 +2734,7 @@ test("a back reference of kind line vetoes a trash; a property reference does no
 });
 
 test("an embed in a user note protects its record on every pass until the note is gone (kvl7.9)", async () => {
-  const { pass, trashed, refs, store } = await orphanRig(recsOf(["A-1", "B-2"]));
+  const { pass, trashed, refs } = await orphanRig(recsOf(["A-1", "B-2"]));
   refs.set("r-A-1", [lineRef]); // an embed of the record: a transclusion line in a user note
   refs.set("r-B-2", [{ record: { guid: "user-note" }, kind: "line", lineItemGuid: "single-line-embed" }]); // a single-line embed of one of its lines
   for (let i = 0; i < 3; i++) await pass();
@@ -2244,7 +2756,8 @@ test("an embed removed after the first sighting leaves the record trashed on the
 test("a trash with no event stays a candidate and the next pass retries it (kvl7.9)", async () => {
   const { pass, trashed, store } = await orphanRig(recsOf(["A-1"]), { noEvent: true });
   await pass();
-  assert.deepEqual(await pass(), { trashed: 0, candidates: 1 });
+  await pass();
+  assert.deepEqual(trashed, ["r-A-1"]);
   assert.equal(store.tickets.guidOf("A-1"), "r-A-1", "no event, so the id stays");
   await pass();
   assert.deepEqual(trashed, ["r-A-1", "r-A-1"]);
@@ -2254,7 +2767,7 @@ test("a throwing trash is reported and ends the batch (kvl7.9)", async () => {
   /** @type {unknown[]} */ const reported = [];
   const { pass, trashed } = await orphanRig(recsOf(["A-1", "B-2", "C-3"]), { throwOnTrash: true, onError: (e) => reported.push(e) });
   await pass();
-  assert.deepEqual(await pass(), { trashed: 0, candidates: 3 });
+  await pass();
   assert.equal(trashed.length, 1, "no second trash after the throw");
   assert.equal(reported.length, 1);
   assert.match(String(/** @type {any} */ (reported[0]).message), /trash refused/);
@@ -2317,7 +2830,7 @@ test("add writes the level into the meta, a later add without one keeps it, and 
 test("a retitled link goes off with its level, which the pins read, a reload and a synced event keep (F21-1, kvl7.21)", async () => {
   const { store, fire, metaOf } = await pinRig({ level: "complete" }, "User T");
   assert.equal(await store.lines.rewrite("user-line", "AB-1", "Old T", "New T"), "detached");
-  assert.deepEqual({ off: metaOf().off, level: metaOf().level }, { off: true, level: "complete" }, "markOff rewrote the meta with the level");
+  assert.deepEqual({ off: metaOf().off, level: metaOf().level }, { off: true, level: "complete" }, "the off write rewrote the meta with the level");
   assert.deepEqual(store.lines.index(), [], "an off entry never surfaces");
   assert.deepEqual([...store.lines.pins()], [["AB-1", ["complete"]]], "but the pins read counts it");
 
@@ -2374,6 +2887,14 @@ test("a link edited to another host keeps the entry but moves its pin off the si
   assert.equal(metaOf().site, "x.test");
 });
 
+test("an entry without a pin takes the new host after an edit of its link (gy9t)", async () => {
+  const { store, fire, metaOf } = await pinRig({ site: "other.example" });
+  editLinkTo(fire, "https://x.test/browse/AB-1");
+  await tick();
+  assert.equal(metaOf().site, "x.test");
+  assert.equal(store.lines.index()[0].site, "x.test");
+});
+
 test("add stamps a new entry with the configured site, in the meta and in memory (kvl7.29 c)", async () => {
   const dataCol = dataColSeed();
   const targetCol = targetColSeed();
@@ -2396,7 +2917,7 @@ test("add never stamps a legacy entry with a site (kvl7.29 d)", async () => {
   assert.equal(store.lines.index()[0].site, undefined, "and so does memory");
 });
 
-test("markOff and dropPin keep the site in the meta they write (kvl7.29 e)", async () => {
+test("the off write and the dropped pin keep the site in the meta (kvl7.29 e)", async () => {
   const off = await pinRig({ level: "complete", site: "x.test" }, "User T");
   assert.equal(await off.store.lines.rewrite("user-line", "AB-1", "Old T", "New T"), "detached");
   assert.deepEqual({ off: off.metaOf().off, site: off.metaOf().site }, { off: true, site: "x.test" });
@@ -2415,4 +2936,153 @@ test("recordName gives a record's name, and an empty string for an unknown guid 
   const data = /** @type {any} */ (fakeData([ticketsColSeed([ticketRec("r-1", "A-1")])]));
   assert.equal(recordName(data, "r-1"), "A-1");
   assert.equal(recordName(data, "nope"), "");
+});
+
+/** One fetch-and-store of AB-1 at `level` with the real store, Jira answering `issue` (06ya). */
+const syncOne = (/** @type {any} */ store, /** @type {any} */ issue, /** @type {string} */ level, /** @type {any} */ fields = undefined) => {
+  const jira = fakeJira({ respond: () => ({ issues: [issue] }) });
+  return upsertNow(/** @type {any} */ ({ jira, store, config: { site: SITE, template: "%key%", level: "minimal", targets: [], fields }, session: { issueCache: new Map(), timeZone: "UTC" }, now: () => 1_000_000 }), ["AB-1"], level);
+};
+const doc = (/** @type {string} */ text) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
+const bodied = (/** @type {string} */ summary) => mkIssue("AB-1", { fields: { summary, description: doc("old description"), comment: { total: 1, comments: [{ id: "1", body: doc("old comment") }] } } });
+/** The lines below the fields part. */
+const bodyParts = (/** @type {any} */ rec) => body(rec).slice(body(rec).indexOf("[description]"));
+
+test("a description removed from the level leaves no old text in the card (06ya)", async () => {
+  const t = await ticketStore();
+  await syncOne(t.store, bodied("one"), "extended");
+  assert.deepEqual(bodyParts(t.tcol.records[0]), ["[description]", "old description"]);
+  await syncOne(t.store, bodied("one"), "extended", { ...DEFAULT_FIELDS, extended: DEFAULT_FIELDS.extended.filter((f) => f.id !== "description") });
+  assert.deepEqual(bodyParts(t.tcol.records[0]), ["[description]"]);
+});
+
+test("a ticket that went from complete to extended loses its old comments at its next change (06ya)", async () => {
+  const t = await ticketStore();
+  await syncOne(t.store, bodied("one"), "complete");
+  assert.equal(bodyParts(t.tcol.records[0]).length, 4);
+  await syncOne(t.store, bodied("two"), "extended");
+  assert.deepEqual(bodyParts(t.tcol.records[0]), ["[description]", "old description", "[comments]"]);
+});
+
+test("a minimal create passes no body part (06ya)", async () => {
+  const t = await ticketStore();
+  /** @type {string[][]} */ const passed = [];
+  const upsert = t.store.tickets.upsert;
+  t.store.tickets.upsert = (/** @type {any} */ i, /** @type {any} */ o, /** @type {any} */ rendered) => (passed.push(Object.keys(rendered)), upsert(i, o, rendered));
+  await syncOne(t.store, bodied("one"), "minimal");
+  assert.deepEqual(passed, [["fieldsMd"]]);
+});
+
+// ---------------------------------------------------------------------------------------------
+// A link that moves to another line by Enter or Backspace (0ya8), events in the probed order.
+// ---------------------------------------------------------------------------------------------
+
+const movedObj = (title = "Old T") => ({ type: "linkobj", text: { link: "https://x.test/browse/AB-1", title } });
+const plain = (/** @type {string} */ text) => ({ type: "text", text });
+
+/** linkedLine plus the event firers of a split and a join. */
+async function splitRig() {
+  const t = await linkedLine("x.test");
+  const note = t.line.record;
+  const ev = (/** @type {string} */ guid, /** @type {any[]} */ segments) => t.fire("lineitem.updated", { collectionGuid: "target-col", lineItemGuid: guid, source: { isLocal: true }, getSegments: () => segments, hasSegments: () => true });
+  const mk = (/** @type {string} */ guid, /** @type {any[]} */ segments) => t.seam.mkLine(note, { guid, segments });
+  /** Enter in front of the link: the old line loses it, the new line gets it. */
+  const split = (/** @type {string} */ from, /** @type {string} */ to, segment = movedObj()) => {
+    t.seam.byGuid.get(from).segments = [plain("a ")];
+    mk(to, [segment]);
+    ev(from, [plain("a ")]);
+    ev(to, [segment]);
+  };
+  /** Backspace: the upper line gets the link, then the lower line is deleted. */
+  const join = (/** @type {string} */ upper, /** @type {string} */ lower) => {
+    const segments = [plain("a "), movedObj()];
+    t.seam.byGuid.get(upper).segments = segments;
+    ev(upper, segments);
+    t.seam.byGuid.delete(lower);
+    t.fire("lineitem.deleted", { collectionGuid: "target-col", lineItemGuid: lower, source: { isLocal: true } });
+  };
+  /** `line:level` of every index entry, and the number of index lines. */
+  const state = () => ({ entries: t.store.lines.index().map((e) => `${e.line}:${e.level ?? ""}`).sort(), lines: t.line.record && [...t.seam.byGuid.values()].filter((l) => l.props["jira.link"]).length });
+  return { ...t, note, ev, mk, split, join, state };
+}
+
+test("a split moves the entry and its pin to the new line, and a join moves them back (0ya8)", async () => {
+  const t = await splitRig();
+  await t.store.lines.add("user-line", "AB-1", "Old T", "complete");
+  t.split("user-line", "new-line");
+  await tick();
+  assert.deepEqual(t.state(), { entries: ["new-line:complete"], lines: 1 });
+  t.join("user-line", "new-line");
+  await tick();
+  assert.deepEqual(t.state(), { entries: ["user-line:complete"], lines: 1 });
+});
+
+test("a moved linkobj with another title is not indexed (0ya8)", async () => {
+  const t = await splitRig();
+  t.split("user-line", "new-line", movedObj("My own title"));
+  await tick();
+  assert.deepEqual(t.state(), { entries: [], lines: 0 });
+});
+
+test("a link in a plugin region is not indexed on edit (0ya8)", async () => {
+  const t = await splitRig();
+  t.seam.mkLine(t.note, { guid: "marker-1", props: { "jira.marker": "results" } });
+  t.mk("region-line", [movedObj()]);
+  t.ev("region-line", [movedObj()]);
+  await tick();
+  assert.deepEqual(t.state(), { entries: ["user-line:"], lines: 1 });
+});
+
+test("an off entry is no source for a moved link (0ya8)", async () => {
+  const t = await splitRig();
+  assert.equal(await t.store.lines.rewrite("user-line", "AB-1", "Other T", "New T"), "detached");
+  t.mk("new-line", [movedObj()]);
+  t.ev("new-line", [movedObj()]);
+  await tick();
+  assert.deepEqual(t.state(), { entries: [], lines: 1 });
+});
+
+test("a split and a join right after a plugin write keep the entry (0ya8)", async () => {
+  const t = await splitRig();
+  const written = [plain("a "), movedObj()];
+  assert.equal(await t.store.lines.replaceSegments("user-line", written, t.line.segments), true);
+  t.split("user-line", "new-line");
+  await tick();
+  t.join("user-line", "new-line");
+  await tick();
+  assert.deepEqual(t.state(), { entries: ["user-line:"], lines: 1 });
+});
+
+test("a split of an unpinned line takes no pin from another line with the same link (0ya8)", async () => {
+  const t = await splitRig();
+  t.mk("pinned-line", [movedObj()]);
+  await t.store.lines.add("pinned-line", "AB-1", "Old T", "complete");
+  t.split("user-line", "new-line");
+  await tick();
+  assert.deepEqual(t.state(), { entries: ["new-line:", "pinned-line:complete"], lines: 2 });
+});
+
+test("two updated events in one tick make one index line (0ya8)", async () => {
+  for (const other of [false, true]) { // without and with a live source beside the dropped one
+    const t = await splitRig();
+    if (other) { t.mk("other-line", [movedObj()]); await t.store.lines.add("other-line", "AB-1", "Old T"); }
+    t.split("user-line", "new-line");
+    t.ev("new-line", [movedObj()]);
+    await tick();
+    assert.equal(t.state().lines, other ? 2 : 1, `live source: ${other}`);
+  }
+});
+
+test("a line that Undo restores is tracked again although it is readable only later (hq7r)", async () => {
+  const t = await splitRig();
+  const read = t.data.getLineItem;
+  let blind = 0;
+  t.data.getLineItem = async (/** @type {string} */ guid) => (guid === "user-line" && blind-- > 0 ? null : read.call(t.data, guid));
+  t.fire("lineitem.deleted", { collectionGuid: "target-col", lineItemGuid: "user-line", source: { isLocal: true } });
+  await tick();
+  assert.deepEqual(t.state().entries, []);
+  blind = 2; // live probe: null when the event fires
+  t.fire("lineitem.undeleted", { collectionGuid: "target-col", lineItemGuid: "user-line", source: { isLocal: true } });
+  await tick();
+  assert.deepEqual(t.state().entries, ["user-line:"]);
 });

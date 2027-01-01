@@ -1,10 +1,9 @@
 // Stage 0 probes P0.1-P0.9 per docs/designs/jira.md ("probes/stage0.js"). Throwaway: not bundled, not shipped.
 // Loaded into Thymer by probes/run-stage0.mjs over CDP; each probe returns one JSON-serialisable result.
-// The token is read from localStorage (or injected by the runner) and never appears in any result or log line.
+// The token is read from localStorage and never appears in any result or log line.
 
 const STAGE0_AUTH_KEY = 'davdittrich.jira.auth';
 const STAGE0_GATEWAY = 'https://api.atlassian.com';
-const STAGE0_PROBES = ['P0.1', 'P0.2', 'P0.3', 'P0.4', 'P0.5', 'P0.6', 'P0.7', 'P0.8', 'P0.9'];
 const STAGE0_SEARCH_FIELDS = ['summary', 'description', 'status', 'priority', 'assignee', 'reporter', 'issuetype', 'fixVersions', 'updated', 'created', 'comment'];
 
 /** Removes the token in its raw, URI-encoded and JSON-escaped forms from a string. */
@@ -20,18 +19,11 @@ function stage0Redact(text, token) {
 class Plugin extends AppPlugin {
 	onLoad() {
 		window.__stage0 = this;
-		this.results = {};
-		for (const id of STAGE0_PROBES) {
-			this.ui.addCommandPaletteCommand({ label: `Jira Stage 0: run ${id}`, icon: 'ticket', onSelected: () => this.runProbe(id) });
-		}
-		this.ui.addStatusBarItem({ label: 'Jira Stage 0', icon: 'ticket', tooltip: 'Run all Stage 0 probes', onClick: () => this.runAll() });
 	}
 
 	auth() {
-		const injected = window.__stage0Auth ?? null;
-		let stored = null;
-		try { stored = JSON.parse(localStorage.getItem(STAGE0_AUTH_KEY) ?? 'null'); } catch { /* reported as missing below */ }
-		const auth = stored ?? injected;
+		let auth = null;
+		try { auth = JSON.parse(localStorage.getItem(STAGE0_AUTH_KEY) ?? 'null'); } catch { /* reported as missing below */ }
 		return auth?.site && auth?.token ? { site: String(auth.site).replace(/^https?:\/\//, '').replace(/\/+$/, ''), token: auth.token, cloudId: auth.cloudId ?? null } : null;
 	}
 
@@ -83,7 +75,7 @@ class Plugin extends AppPlugin {
 
 	async runProbe(id) {
 		const auth = this.auth();
-		if (!auth && id !== 'P0.4') return { probe: id, pass: false, checks: [{ name: 'auth', pass: false, detail: `no ${STAGE0_AUTH_KEY} in localStorage and none injected` }] };
+		if (!auth && id !== 'P0.4') return { probe: id, pass: false, checks: [{ name: 'auth', pass: false, detail: `no ${STAGE0_AUTH_KEY} in localStorage` }] };
 		const fn = { 'P0.1': this.p01, 'P0.2': this.p02, 'P0.3': this.p03, 'P0.4': this.p04, 'P0.5': this.p05, 'P0.6': this.p06, 'P0.7': this.p07, 'P0.8': this.p08, 'P0.9': this.p09 }[id];
 		const checks = [];
 		try {
@@ -91,14 +83,7 @@ class Plugin extends AppPlugin {
 		} catch (error) {
 			this.check(checks, 'probe-crash', false, stage0Redact(error?.stack ?? error, auth?.token));
 		}
-		const result = { probe: id, pass: checks.length > 0 && checks.every((c) => c.pass), at: new Date().toISOString(), client: { ua: navigator.userAgent.slice(0, 120), href: location.href.slice(0, 80) }, checks };
-		this.results[id] = result;
-		return result;
-	}
-
-	async runAll() {
-		for (const id of STAGE0_PROBES) await this.runProbe(id);
-		return this.results;
+		return { probe: id, pass: checks.length > 0 && checks.every((c) => c.pass), at: new Date().toISOString(), client: { ua: navigator.userAgent.slice(0, 120), href: location.href.slice(0, 80) }, checks };
 	}
 
 	// P0.1: tenant_info CORS check from the Thymer origin. Optional when a pasted cloudId works (G7).

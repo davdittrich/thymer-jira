@@ -53,10 +53,7 @@ export const mkIssue = (key, { updated = "2026-12-01T10:00:00.000+0000", fields,
 /** A recorded P0.7 fixture issue, scrubbed by probes/scrub.mjs (allow-list) before commit. @param {string} name the key without the "issue-" prefix */
 export const loadFixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/issue-${name}.json`, import.meta.url), "utf8"));
 
-/** The site prefix of the fake ticket ids; no test reads it, the real store builds it from the configured site. */
-const SEED_SITE = "fake.site";
-
-/** One seeded link-index entry; `level` is a pin, `off` an entry kept under a user-edited title. @typedef {{ line: string, page: string, key: string, title: string, level?: string, off?: boolean }} SeedEntry */
+/** One seeded link-index entry; `level` is a pin, `off` an entry kept under a user-edited title. @typedef {{ line: string, page: string, key: string, title: string, level?: string, off?: boolean, site?: string }} SeedEntry */
 /** One seeded ticket row: the stamp string split as store.tickets.rows() returns it. @typedef {{ key: string, hash: string, parts?: { description?: string, comments?: string }, level?: "minimal" | "extended" | "complete", setId?: string }} SeedTicket */
 /**
  * The in-memory store seed.
@@ -64,9 +61,10 @@ const SEED_SITE = "fake.site";
  * @property {SeedEntry[]} [links]
  * @property {SeedTicket[]} [tickets] the rows of the hidden ticket store
  * @property {Record<string, Array<{ key: string, title?: string }>>} [notes] result-note guid to the result lines its region holds; a guid absent here is a note that no longer exists
+ * @property {Record<string, { keys: string[], signature: string }>} [tables] result-note guid to the table its region holds; the guid must be in `notes` too
  * @property {string[] | true} [failUpserts] keys whose ticket upsert throws, or true for every key
  * @property {boolean} [embedsOff] embeds.ok() is false (the startup self-check failed)
- * @property {{ round?: number, reconciled?: number, watermarks?: Record<string, { wm: number | null, fp: string | null }> }} [state]
+ * @property {{ round?: number, reconciled?: number, watermarks?: Record<string, { wm: number | null, fp: string | null, behind?: number }> }} [state]
  * @property {string[]} [recentlyEdited]
  * @property {Map<string, string>} [editedTitles]
  */
@@ -75,21 +73,23 @@ const SEED_SITE = "fake.site";
  * - `links`: link-index entries `{ line, page, key, title }`
  * - `tickets`: rows of the hidden ticket store `{ key, hash, parts }`
  * - `notes`: result-note guid to its region's lines `{ key, title }`
- * - `state`: `{ round, reconciled, watermarks: Record<id, {wm, fp}> }`
+ * - `state`: `{ round, reconciled, watermarks: Record<id, {wm, fp, behind?}> }`
  * Counters live on `writes` for the G5 checks; `log` lists every write to the ticket store and to
  * a note in call order, so a test can prove the one guard that matters: nothing else is written.
  * @param {StoreSeed} [seed]
  */
 export function fakeStore(seed = {}) {
-  /** @type {Map<string, { line: string, page: string, key: string, title: string, level?: string, off?: boolean }>} */
+  /** @type {Map<string, { line: string, page: string, key: string, title: string, level?: string, off?: boolean, site?: string }>} */
   const links = new Map((seed.links ?? []).map((e) => [`${e.line}|${e.key}`, { ...e }]));
   /** @type {Map<string, { key: string, hash: string, parts: { description?: string, comments?: string }, level?: "minimal" | "extended" | "complete", setId?: string }>} */
   const rows = new Map((seed.tickets ?? []).map((r) => [r.key, { key: r.key, hash: r.hash, parts: { ...(r.parts ?? {}) }, level: r.level, setId: r.setId }]));
   /** @type {Map<string, Array<{ key: string, title: string, url?: string }>>} */
   const notes = new Map(Object.entries(seed.notes ?? {}).map(([guid, lines]) => [guid, lines.map((l) => ({ key: l.key, title: l.title ?? l.key }))]));
+  /** The table of a table note, as results.writeTable left it. @type {Map<string, { keys: string[], signature: string, md: string }>} */
+  const tables = new Map(Object.entries(seed.tables ?? {}).map(([guid, t]) => [guid, { ...t, md: "" }]));
   /** @type {Array<{ kind: "ticket" | "note", id: string }>} */ const log = [];
   const state = { ...(seed.state ?? {}) };
-  /** @type {Record<string, { wm: number | null, fp: string | null }>} */
+  /** @type {Record<string, { wm: number | null, fp: string | null, behind?: number }>} */
   const watermarks = { ...(state.watermarks ?? {}) };
   /** @type {Set<string>} */ const recentlyEdited = new Set(seed.recentlyEdited ?? []);
   /** line guid to the title its linkobj segment shows now, when a test seeds a user edit. */
@@ -126,18 +126,18 @@ export function fakeStore(seed = {}) {
     links,
     rows,
     notes,
+    tables,
     log,
     recentlyEdited,
     state: {
       getRound: async () => (typeof state.round === "number" ? state.round : null),
       setRound: async (/** @type {number} */ ms) => ((state.round = ms), true),
       getWatermark: async (/** @type {string} */ id) => watermarks[id] ?? null,
-      setWatermark: async (/** @type {string} */ id, /** @type {number | null} */ wm, /** @type {string | null} */ fp = null) => {
+      setWatermark: async (/** @type {string} */ id, /** @type {number | null} */ wm, /** @type {string | null} */ fp = null, /** @type {number | null} */ behind = null) => {
         if (wm == null && fp == null) delete watermarks[id];
-        else watermarks[id] = { wm, fp };
+        else watermarks[id] = { wm, fp, ...(behind == null ? {} : { behind }) };
         return true;
       },
-      clearLinksWatermark: async () => (delete watermarks.links, true),
       getReconciled: async () => (typeof state.reconciled === "number" ? state.reconciled : null),
       setReconciled: async (/** @type {number} */ ms) => ((state.reconciled = ms), true),
     },
@@ -157,8 +157,9 @@ export function fakeStore(seed = {}) {
       eligibleForPaste: async () => true,
       /** Records the text a line command wrote (kvl7.18). @param {string} line @param {string} text */
       write: async (line, text) => (typed.push([line, text]), true),
-      readSegments: async () => null,
-      replaceSegments: async () => true,
+      readSegments: async (/** @type {string} */ _line) => null,
+      /** Compare-and-set as in src/store.js, against readSegments. @param {string} line @param {any[]} _segments @param {any[]} expected @returns {Promise<boolean>} */
+      replaceSegments: async (line, _segments, expected) => JSON.stringify(await store.lines.readSegments(line)) === JSON.stringify(expected),
       /** Records the line and answers a handle with a fresh guid, as store.lines.insertAfter does. @param {string} after @param {any[]} segments */
       insertAfter: async (after, segments) => {
         const made = { guid: `new-${inserted.length + 1}` };
@@ -167,6 +168,7 @@ export function fakeStore(seed = {}) {
       },
       isSelfWrite: () => false,
       isHidden: (/** @type {string | null} */ _g) => false,
+      isOwnWrite: (/** @type {any} */ _ev) => false,
       // The decision table is owned by src/store.js rewriteAction(); this only replays it in memory (thymer-jira-rwg).
       rewrite: async (/** @type {string} */ line, /** @type {string} */ key, /** @type {string} */ oldTitle, /** @type {string} */ newTitle) => {
         const e = links.get(`${line}|${key}`);
@@ -202,20 +204,20 @@ export function fakeStore(seed = {}) {
         return true;
       },
       guidOf: (/** @type {string} */ key) => (rows.has(key) ? `g-${key}` : null),
-      ids: () => new Map([...rows.keys()].map((k) => [`${SEED_SITE}/${k}`, `g-${k}`])),
       // The orphan pass is src/store.js's rule; the refresh tests only read what the round hands it. `owned` is ownsRound() at call time.
       trashOrphans: async (/** @type {any} */ o) => {
         orphanCalls.push({ ...o, owned: await o.ownsRound() });
-        return { trashed: 0, candidates: 0 };
       },
     },
     // The result notes, as src/store.js results: read and write. A guid that is not a seeded note is
     // a note that no longer exists. write replays the real one: the region ends up holding exactly
     // the entries, in entry order, so a key not among them loses its line.
     results: {
+      gone: (/** @type {string} */ guid) => !notes.has(guid),
       read: async (/** @type {string} */ guid) => {
         const lines = notes.get(guid);
-        return lines ? { keys: [...new Set(lines.map((l) => l.key))] } : { gone: true };
+        const table = tables.get(guid);
+        return lines ? { keys: [...new Set([...lines.map((l) => l.key), ...(table?.keys ?? [])])], lines: lines.map((l) => l.key), ...(table ? { signature: table.signature } : {}) } : { gone: true };
       },
       write: async (/** @type {string} */ guid, /** @type {Array<{ key: string, url: string, title?: string, recordGuid?: string | null }>} */ entries) => {
         const lines = notes.get(guid);
@@ -229,13 +231,47 @@ export function fakeStore(seed = {}) {
           next.push({ key: e.key, url: e.url, title: e.title ?? lines.find((l) => l.key === e.key)?.title ?? e.key });
         }
         notes.set(guid, next);
+        tables.delete(guid);
         log.push({ kind: "note", id: guid });
         writes.results++;
         return { keys: next.map((l) => l.key) };
       },
+      writeTable: async (/** @type {string} */ guid, /** @type {string[]} */ keys, /** @type {string} */ signature, /** @type {string} */ md) => {
+        if (!notes.has(guid)) return { gone: true };
+        notes.set(guid, []);
+        tables.set(guid, { keys, signature, md });
+        log.push({ kind: "note", id: guid });
+        writes.results++;
+        return { keys, changed: 1 };
+      },
     },
   };
   return store;
+}
+
+/** The importer keeps this many rows of a table, the header included, and still answers true. */
+const IMPORT_ROWS = 200;
+
+/**
+ * The lines insertFromMarkdown makes of a GFM table (probe rows pzyi, kvl7.25 and h5tq): `table` holds
+ * rows, columns and cells as direct children; a cell guid is its row's and its column's guid, each
+ * without the first character, joined by a hyphen; the text is a child line of the cell, and an
+ * empty cell gets no line at all. `mk` makes one line; it is called in display order.
+ * @param {string} md @param {(o: { guid?: string, parentGuid?: string, type: string, segments?: any[] }) => any} mk
+ */
+export function importTable(md, mk) {
+  const grid = md.split("\n").filter((_, i) => i !== 1).slice(0, IMPORT_ROWS).map((line) => line.split(/(?<=(?<!\\)(?:\\\\)*)\|/).slice(1, -1).map((c) => c.trim()));
+  const table = mk({ type: "table" });
+  const columns = grid[0].map(() => mk({ type: "table-column", parentGuid: table.guid }));
+  const rows = grid.map(() => mk({ type: "table-row", parentGuid: table.guid }));
+  for (const [r, cells] of grid.entries()) for (const [c, text] of cells.entries()) {
+    if (!text) continue;
+    const cell = mk({ type: "table-cell", parentGuid: table.guid, guid: `${rows[r].guid.slice(1)}-${columns[c].guid.slice(1)}` });
+    const link = /^\[(.+)\]\((.+)\)$/.exec(text);
+    const plain = (/** @type {string} */ s) => s.replace(/\\([!-/:-@[-`{-~])/g, "$1");
+    mk({ type: "text", parentGuid: cell.guid, segments: [link ? { type: "linkobj", text: { link: link[2], title: plain(link[1]) } } : { type: "text", text: plain(text) }] });
+  }
+  return table;
 }
 
 /**

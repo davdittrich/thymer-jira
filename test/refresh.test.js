@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ISSUE_CACHE_MAX, blockedBy, cacheIssue, gatesOpen, pasteFailureAction, refresh, upsertNow } from "../src/refresh.js";
+import { ISSUE_CACHE_MAX, blockedBy, cacheIssue, closedGate, pasteFailureAction, refresh, upsertNow } from "../src/refresh.js";
 import { NOT_FOUND, linkTitle, owned, parseJiraTime, readStamp } from "../src/issue.js";
 import { NOT_FOUND_TTL_MS } from "../src/paste.js";
 import { expiring } from "../src/store.js";
@@ -80,8 +80,8 @@ function jiraOver(queries, world, hook = () => undefined) {
   });
 }
 
-/** True for a key-only membership query of a target (step 0). @param {string} jql @param {string[]} fields */
-const isMembership = (jql, fields) => fields.length === 1 && fields[0] === "key" && !jql.startsWith("key");
+/** True for the membership query of a target (step 0). @param {string} jql @param {string[]} fields */
+const isMembership = (jql, fields) => fields.join() === "key,updated" && !jql.startsWith("key");
 /** True for a target's updated batch (step 1). @param {string} jql */
 const isBatch = (jql) => /ORDER BY updated ASC$/.test(jql);
 
@@ -95,10 +95,43 @@ const rowOf = (issue, level) => ({ key: issue.key, ...readStamp(owned(level, iss
 /** The links watermark a store holds after a round: its fingerprint is the one loadWatermarks builds. @param {number} wm */
 const linkWm = (wm) => ({ links: { wm, fp: JSON.stringify({ template: TEMPLATE, site: SITE }) } });
 
+// ---------------------------------------------------------------- two devices (v1ja)
+
+test("two devices share one store: B's old cached issue never puts the old title back over A's new one (v1ja)", async () => {
+  const world = {
+    "A-1": mkIssue("A-1", { updated: "2026-12-01T10:00:00.000Z", fields: { summary: "OLD" } }),
+    "A-2": mkIssue("A-2", { updated: "2026-12-01T10:00:00.000Z" }),
+  };
+  const jira = jiraOver({ "project = PROJ": ["A-1", "A-2"] }, world);
+  const store = fakeStore({ notes: { n1: [] } });
+  const a = newSession({ timeZone: "UTC" });
+  const b = newSession({ timeZone: "UTC" });
+  const title = () => store.notes.get("n1")?.find((l) => l.key === "A-1")?.title;
+  await round(jira, store, [target1], { session: a });
+  await round(jira, store, [target1], { session: b });
+  world["A-1"] = mkIssue("A-1", { updated: "2026-12-01T11:00:00.000Z", fields: { summary: "NEW" } });
+  world["A-2"] = mkIssue("A-2", { updated: "2026-12-01T12:00:00.000Z" }); // moves the shared watermark past A-1
+  await round(jira, store, [target1], { session: a });
+  assert.equal(title(), "A-1 NEW");
+  await round(jira, store, [target1], { session: b });
+  assert.equal(title(), "A-1 NEW");
+});
+
+test("a missing line whose cached issue is not current is fetched by key (v1ja)", async () => {
+  const fresh = mkIssue("A-1", { updated: "2026-12-01T11:00:00.000Z", fields: { summary: "NEW" } });
+  const jira = jiraOver({ "project = PROJ": ["A-1"] }, { "A-1": fresh });
+  const store = fakeStore({ notes: { n1: [] }, tickets: [rowOf(fresh, "minimal")], state: { watermarks: { t1: { wm: Date.parse("2026-12-02T00:00:00Z"), fp: JSON.stringify({ jql: target1.jql, level: target1.level, note: target1.note, template: TEMPLATE, site: SITE }) } } } });
+  const session = newSession({ timeZone: "UTC" });
+  session.issueCache.set("A-1", mkIssue("A-1", { fields: { summary: "OLD" } }));
+  await round(jira, store, [target1], { session });
+  assert.equal(store.notes.get("n1")?.[0].title, "A-1 NEW");
+  assert.equal(jira.calls.filter((c) => c.jql === "key in (A-1)").length, 1);
+});
+
 // ---------------------------------------------------------------- blockedBy
 
 test("blockedBy names the first closed gate: no-token, site-mismatch, auth-halt, cooldown, running, recent", () => {
-  const base = { now: T0 + 600_001, round: T0, running: false, authHalt: false, hasToken: true, siteMismatch: false, localCooldownUntil: 0 };
+  const base = { now: T0 + 600_001, round: T0, running: false, authHalt: false, hasToken: true, hasSite: true, siteMismatch: false, localCooldownUntil: 0 };
   assert.equal(blockedBy(base), null);
   assert.equal(blockedBy({ ...base, hasToken: false }), "no-token");
   assert.equal(blockedBy({ ...base, siteMismatch: true }), "site-mismatch");
@@ -109,13 +142,24 @@ test("blockedBy names the first closed gate: no-token, site-mismatch, auth-halt,
   assert.equal(blockedBy({ ...base, round: null }), null); // no round yet
 });
 
-test("gatesOpen owns the gate set paste shares with a round — token, mismatch, halt, cooldown", () => {
+test("blockedBy answers no-site when no site is saved, after the token, mismatch and halt gates", () => {
+  const base = { now: T0 + 600_001, round: T0, running: false, authHalt: false, hasToken: true, hasSite: false, siteMismatch: false, localCooldownUntil: 0 };
+  assert.equal(blockedBy(base), "no-site"); // a token stored before Save writes no link to https:///browse
+  assert.equal(blockedBy({ ...base, running: true }), "no-site"); // the gate sits before running and recent
+  assert.equal(blockedBy({ ...base, round: T0 + 600_001 - 1 }), "no-site");
+  assert.equal(blockedBy({ ...base, hasToken: false }), "no-token");
+  assert.equal(blockedBy({ ...base, hasToken: false, hasSite: false }), "no-token"); // neither: the token text stays
+  assert.equal(blockedBy({ ...base, siteMismatch: true }), "site-mismatch");
+  assert.equal(blockedBy({ ...base, authHalt: true }), "auth-halt");
+});
+
+test("closedGate owns the gate set paste shares with a round — token, mismatch, halt, cooldown", () => {
   const base = { now: T0 + 60_001, hasToken: true, siteMismatch: false, authHalt: false, localCooldownUntil: 0 };
-  assert.equal(gatesOpen(base), true);
-  assert.equal(gatesOpen({ ...base, hasToken: false }), false);
-  assert.equal(gatesOpen({ ...base, siteMismatch: true }), false);
-  assert.equal(gatesOpen({ ...base, authHalt: true }), false);
-  assert.equal(gatesOpen({ ...base, localCooldownUntil: T0 + 70_000 }), false);
+  assert.equal(closedGate(base), null);
+  assert.equal(closedGate({ ...base, hasToken: false }), "no-token");
+  assert.equal(closedGate({ ...base, siteMismatch: true }), "site-mismatch");
+  assert.equal(closedGate({ ...base, authHalt: true }), "auth-halt");
+  assert.equal(closedGate({ ...base, localCooldownUntil: T0 + 70_000 }), "cooldown");
   // round-age and running belong to blockedBy alone: paste fires per local edit and must not inherit them.
 });
 
@@ -264,7 +308,7 @@ test("a key that left the query loses its line; a truncated membership deletes n
   assert.ok(lines.includes("OLD-1"), "a truncated membership removes no line");
   assert.deepEqual(lines.slice(0, 500), many.slice(0, 500), "the keys within the cap keep the query order, the unproven line follows");
   assert.ok(!lines.includes("M-500"), "a key past the cap is not known to belong");
-  assert.ok(res.errors?.some((e) => /target "t1".*500.*not removed/.test(String(e instanceof Error ? e.message : e))), "the cap is reported");
+  assert.ok(res.errors?.some((e) => /query "project = PROJ".*500.*not removed/.test(String(e instanceof Error ? e.message : e))), "the cap is reported");
 });
 
 test("a key in the membership with no record is fetched by key and upserted before its line is written (kvl7.8)", async () => {
@@ -391,9 +435,31 @@ test("a gone note reports and the round goes on; a note switch refetches from th
   const store = fakeStore({ notes: { n1: [] } }); // n2 does not exist
   const res = await round(jira, store, [target1, target2]);
   assert.equal(res.errors?.length, 1);
-  assert.match(String(/** @type {any} */ (res.errors?.[0])?.message), /target "t2".*no longer exists/);
+  assert.match(String(/** @type {any} */ (res.errors?.[0])?.message), /query "project = OTHER" no longer exists/);
   assert.deepEqual(store.notes.get("n1")?.map((l) => l.key), ["A-1"]);
-  assert.equal(store.writes.upserts, 2, "both queries still upserted their tickets");
+  assert.equal(store.writes.upserts, 1, "the query of the gone note upserts nothing");
+  assert.deepEqual(jira.calls.filter((/** @type {any} */ c) => c.jql.includes("OTHER")), []);
+});
+
+test("a query whose note is gone sends no request, and the restored note gets the title changed meanwhile (bcv1)", async () => {
+  const world = { "A-1": mkIssue("A-1", { fields: { summary: "old" } }) };
+  const store = fakeStore({ notes: { n1: [] } });
+  const jira = () => jiraOver({ "project = PROJ": ["A-1"] }, world);
+  await round(jira(), store, [target1]);
+  const lines = /** @type {any} */ (store.notes.get("n1"));
+  const mark = await store.state.getWatermark("t1");
+  store.notes.delete("n1");
+  world["A-1"] = mkIssue("A-1", { updated: "2026-12-05T10:00:00.000Z", fields: { summary: "new" } });
+  for (let i = 0; i < 2; i++) {
+    const gone = jira();
+    const res = await round(gone, store, [target1]);
+    assert.deepEqual(gone.calls.filter((/** @type {any} */ c) => c.jql.includes("PROJ")), []);
+    assert.match(String(/** @type {any} */ (res.errors?.[0])?.message), /query "project = PROJ" no longer exists/);
+  }
+  assert.deepEqual(await store.state.getWatermark("t1"), mark);
+  store.notes.set("n1", lines);
+  await round(jira(), store, [target1]);
+  assert.equal(store.notes.get("n1")?.[0]?.title, "A-1 new");
 });
 
 test("the daily round sweeps no target and still asks the link keys unfiltered (kvl7.8, F7)", async () => {
@@ -462,6 +528,63 @@ test("nothing changed costs one membership, one batch and one request per link c
   assert.equal(jira2.requestCount, 3); // membership + batch + one link chunk; me() is already cached
   assert.equal(store.writes.upserts, upsertsAfterFirst); // no new ticket write
   assert.equal(res.written, 0);
+});
+
+/**
+ * One query over A-1 (also linked) and A-2 (only stored), and Z-9 that only a link names. The query's
+ * watermark is ahead of the links watermark `WM`, so its batch fetches none of them.
+ * @param {string | undefined} updated of A-1 and A-2 @param {{ reconcile?: boolean, stale?: boolean }} [o]
+ */
+async function memberKeyRound(updated, { reconcile = false, stale = false } = {}) {
+  const WM = T0 - 3_600_000;
+  const world = /** @type {Record<string, any>} */ ({ "A-1": mkIssue("A-1", { updated }), "A-2": mkIssue("A-2", { updated }), "Z-9": mkIssue("Z-9", { updated: UPDATED_1 }) });
+  for (const k of ["A-1", "A-2"]) world[k].fields.updated = updated;
+  const q = { id: "q1", jql: "project = Q1", note: "n1", level: "minimal" };
+  const fp = JSON.stringify({ jql: q.jql, level: q.level, note: q.note, template: TEMPLATE, site: SITE });
+  const store = fakeStore({
+    notes: { n1: [{ key: "A-1" }, { key: "A-2" }] },
+    tickets: ["A-1", "A-2"].map((k) => ({ ...rowOf(mkIssue(k, { updated: UPDATED_1 }), "minimal"), ...(stale ? { level: undefined } : {}) })),
+    links: ["A-1", "Z-9"].map((k) => pinLink(k, { line: `L-${k}` })),
+    state: { watermarks: { q1: { wm: T0, fp }, ...linkWm(WM) }, ...(reconcile ? DAILY : {}) },
+  });
+  // A stale member is fetched by step 3; only one that step 3 did not get reaches the link step.
+  const omitted = (/** @type {string} */ jql) => (stale && jql === "key in (A-1, A-2)" ? { issues: [] } : undefined);
+  const jira = jiraOver({ "project = Q1": ["A-1", "A-2"] }, world, omitted);
+  await round(jira, store, [q], { reconcile });
+  return jira.calls.map((c) => c.jql).filter((j) => j.includes("key in ("));
+}
+
+test("a member whose updated time the links filter would drop is not asked again; a key no query names still is (8z2w)", async () => {
+  const asked = await memberKeyRound(UPDATED_1);
+  assert.equal(asked.length, 1, String(asked));
+  assert.match(asked[0], /^\(key in \(Z-9\)\) AND updated >=/);
+});
+
+test("a member the links filter would return, or with no readable updated time, is still asked (8z2w)", async () => {
+  // 90 s below the links watermark: inside the 2-minute overlap, and no batch fetched it.
+  for (const updated of [new Date(T0 - 3_600_000 - 90_000).toISOString(), "unreadable"]) {
+    const asked = await memberKeyRound(updated);
+    assert.ok(asked.some((j) => j.includes("key in (A-1, Z-9)")), `link key, ${updated}: ${asked}`);
+    assert.ok(asked.some((j) => j.includes("key in (A-2)")), `stored key, ${updated}: ${asked}`);
+  }
+});
+
+test("without the updated filter an old member is still asked: the daily link pass and a stale row (8z2w)", async () => {
+  const daily = await memberKeyRound(UPDATED_1, { reconcile: true });
+  assert.ok(daily.includes("key in (A-1, Z-9)"), String(daily));
+  const staleRows = await memberKeyRound(UPDATED_1, { stale: true });
+  assert.ok(staleRows.includes("key in (A-1)") && staleRows.includes("key in (A-2)"), String(staleRows));
+});
+
+test("a second, unchanged round of one query with stored members and one link asks no key (8z2w)", async () => {
+  const world = { "A-1": mkIssue("A-1", { updated: UPDATED_1 }), "A-2": mkIssue("A-2", { updated: "2026-12-02T10:00:00.000Z" }) };
+  const store = fakeStore({ notes: { n1: [] }, links: [pinLink("A-1")] });
+  const queries = { "project = PROJ": ["A-1", "A-2"] };
+  const session = newSession({ timeZone: "UTC" });
+  await round(jiraOver(queries, world), store, [target1], { session });
+  const jira = jiraOver(queries, world);
+  await round(jira, store, [target1], { session });
+  assert.equal(jira.requestCount, 2, JSON.stringify(jira.calls.map((c) => c.jql))); // membership + batch
 });
 
 test("an unchanged ticket causes no write and a changed one updates its row", async () => {
@@ -599,6 +722,31 @@ test("watermarks stay below a ticket whose write failed (50w)", async () => {
   assert.ok(res.errors?.length);
 });
 
+test("a batch's watermark stops at the start of the round: an issue updated after it stays in the next window (uxb9)", async () => {
+  const store = fakeStore({ notes: { n1: [] } });
+  await round(jiraOver({ "project = PROJ": ["A-1"] }, { "A-1": mkIssue("A-1", { updated: "2026-12-15T12:10:00.000Z" }) }), store, [target1]);
+  assert.equal((await store.state.getWatermark("t1"))?.wm, T0);
+});
+
+test("the links watermark stops at the start of the round: a member that leaves its query mid-round is updated by the next round (uxb9)", async () => {
+  const queries = { "project = PROJ": ["A-1"] };
+  /** @type {Record<string, any>} */ const world = { "B-2": mkIssue("B-2", { updated: "2026-12-15T12:06:00.000Z" }) };
+  let moved = false;
+  const hook = (/** @type {string} */ jql, /** @type {string[]} */ fields) => {
+    if (moved || !isMembership(jql, fields)) return undefined;
+    moved = true; // A-1 changes after the membership search and leaves the query
+    queries["project = PROJ"] = [];
+    world["A-1"] = mkIssue("A-1", { updated: "2026-12-15T12:01:00.000Z", fields: { summary: "NEW" } });
+    return { issues: [mkIssue("A-1", { updated: "2026-12-01T10:00:00.000Z" })] };
+  };
+  const store = fakeStore({ notes: { n1: [] }, links: [{ line: "L1", page: "P1", key: "A-1", title: "A-1 x" }, { line: "L2", page: "P2", key: "B-2", title: "B-2 x" }], state: { watermarks: linkWm(T0 - 3_600_000) } });
+  const jira = jiraOver(queries, world, hook);
+  await round(jira, store, [target1]);
+  assert.equal((await store.state.getWatermark("links"))?.wm, T0, "the links watermark stops at the start of the round");
+  await refresh({ jira, store, config: cfg([target1]), session: newSession({ timeZone: "UTC" }), now: fixedNow(T0 + 660_000) });
+  assert.equal(store.links.get("L1|A-1")?.title, "A-1 NEW");
+});
+
 // ---------------------------------------------------------------- link batch rules
 
 test("link keys a target already returned are not asked again", async () => {
@@ -668,6 +816,26 @@ test("a 400 chunk bisects and a bare-key missing leaf marks only that entry (zvi
 });
 
 // ---------------------------------------------------------------- daily link recheck
+
+test("links of another site cause no request and no write, marked or not; one without a site stays (gy9t)", async () => {
+  const store = fakeStore({
+    links: [
+      { line: "L1", page: "P1", key: "OLD-1", title: "OLD-1 x", site: "other.example" },
+      { line: "L2", page: "P1", key: "OLD-2", title: "OLD-2 gone (not found)", site: "other.example" },
+      { line: "L3", page: "P1", key: "A-3", title: "A-3 x" },
+      { line: "L4", page: "P1", key: "A-4", title: "A-4 gone (not found)", site: SITE },
+    ],
+    state: { reconciled: T0 - 86_400_000 },
+  });
+  const jira = fakeJira({ respond: (jql) => ({ issues: ["A-3", "A-4", "OLD-1", "OLD-2"].filter((k) => jql.includes(k)).map((k) => mkIssue(k)) }) });
+  await refresh({ jira, store, config: cfg(), session: newSession({ timeZone: "UTC" }), now: fixedNow(), reconcile: true });
+  const asked = jira.calls.map((c) => c.jql).join(" ");
+  assert.match(asked, /A-3/);
+  assert.match(asked, /A-4/);
+  assert.doesNotMatch(asked, /OLD-/);
+  assert.equal(store.links.get("L1|OLD-1")?.title, "OLD-1 x");
+  assert.equal(store.links.get("L2|OLD-2")?.title, "OLD-2 gone (not found)");
+});
 
 test("reconcile restores a not-found link when the ticket is back", async () => {
   const issue = mkIssue("A-1", { fields: { summary: "back" } });
@@ -893,7 +1061,7 @@ test("a throwing not-found mark is recorded without ending the round (P3)", asyn
 test("a throwing reconcile unmark rewrite is recorded without ending the round (P3)", async () => {
   const store = fakeStore({ links: [{ line: "L1", page: "P1", key: "A-1", title: "A-1 gone (not found)" }], state: { reconciled: T0 - 86_400_000 } });
   failRewrite(store, "L1");
-  const jira = fakeJira({ respond: (jql, fields) => (fields.includes("summary") ? { issues: [mkIssue("A-1", { fields: { summary: "back" } })] } : { issues: [] }) });
+  const jira = fakeJira({ respond: (_jql, fields) => (fields.includes("summary") ? { issues: [mkIssue("A-1", { fields: { summary: "back" } })] } : { issues: [] }) });
   const res = await refresh({ jira, store, config: cfg(), session: newSession({ timeZone: "UTC" }), now: fixedNow(), reconcile: true });
   assert.equal(res.errors?.length, 1);
   assert.ok(String(/** @type {any} */ (res.errors?.[0])?.message ?? "").includes("segment gone"));
@@ -901,13 +1069,13 @@ test("a throwing reconcile unmark rewrite is recorded without ending the round (
   assert.equal(await store.state.getReconciled(), T0, "a failed write is retried tomorrow, not every round (50w)");
 });
 
-test("a rate error with Retry-After cools down gatesOpen for its full wait, not just the shared round (S11)", async () => {
+test("a rate error with Retry-After cools down closedGate for its full wait, not just the shared round (S11)", async () => {
   const store = fakeStore({ notes: { n1: [] }, state: { round: T0 - 3_600_000 } });
   const jira = fakeJira({ respond: () => { throw jiraErr("rate", 300_000); } });
   const session = newSession({ timeZone: "UTC" });
   await round(jira, store, [target1], { session });
   assert.equal(session.localCooldownUntil, T0 + 300_000, "the local cooldown honours Retry-After like the shared round");
-  assert.equal(gatesOpen({ now: T0 + 61_000, hasToken: true, siteMismatch: false, authHalt: false, localCooldownUntil: session.localCooldownUntil }), false, "gates stay shut at 61 s");
+  assert.equal(closedGate({ now: T0 + 61_000, hasToken: true, siteMismatch: false, authHalt: false, localCooldownUntil: session.localCooldownUntil }), "cooldown", "gates stay shut at 61 s");
   assert.equal(await store.state.getRound(), T0 - 600_000 + 300_000);
 });
 
@@ -1065,6 +1233,20 @@ test("a target search offers the session's completed comments for an unchanged i
   assert.equal(opts.known(mkIssue("A-1", { updated: "2026-12-02T10:00:00.000+0000", fields: { comment: { total: 25 } } })), undefined);
 });
 
+test("an unfiltered link request offers the session's completed comments for an unchanged issue (35re)", async () => {
+  const comment = { total: 25, comments: [{ id: "1" }] };
+  const session = newSession({ timeZone: "UTC" });
+  cacheIssue(session, "A-1", mkIssue("A-1", { fields: { comment } }));
+  const store = fakeStore({ links: [{ line: "L1", page: "P1", key: "A-1", title: "A-1 summary" }], tickets: [{ key: "A-1", hash: "h", level: "complete", parts: { description: "d", comments: "c" } }] });
+  /** @type {any[]} */ const asked = [];
+  const jira = fakeJira();
+  const inner = /** @type {any} */ (jira.search);
+  jira.search = /** @type {any} */ ((/** @type {string} */ jql, /** @type {string[]} */ fields, /** @type {any} */ o) => { if (jql.startsWith("key in (")) asked.push(o); return inner(jql, fields, o); });
+  await refresh({ jira, store, config: cfg(), session, now: fixedNow(), reconcile: true });
+  assert.equal(asked.length, 1, "one unfiltered link request");
+  assert.equal(asked[0]?.known?.(mkIssue("A-1", { fields: { comment: { total: 25 } } })), comment, "offers the held list");
+});
+
 test("a rate limit in the link phase keeps the target work (96d)", async () => {
   const store = fakeStore({ notes: { n1: [] }, links: [{ line: "L1", page: "P1", key: "Z-9", title: "Z-9 x" }] });
   const jira = jiraOver({ "project = PROJ": ["A-1"] }, { "A-1": mkIssue("A-1") }, (jql) => { if (jql.includes("key in")) throw jiraErr("rate"); return undefined; });
@@ -1072,6 +1254,84 @@ test("a rate limit in the link phase keeps the target work (96d)", async () => {
   assert.ok(store.rows.has("A-1"), "the record was written");
   assert.deepEqual(store.notes.get("n1")?.map((l) => l.key), ["A-1"], "and its region");
   assert.equal((await store.state.getWatermark("t1"))?.wm, Date.parse(UPDATED_1));
+});
+
+/** A store that two clean rounds filled with A-1 as "old", and the world whose A-1 then changed to "new", an hour before B-2: the overlap of the watermark does not reach back to it. @param {any} [target] */
+async function behindEnv(target = target1) {
+  const world = { "A-1": mkIssue("A-1", { fields: { summary: "old" } }), "B-2": mkIssue("B-2") };
+  const store = fakeStore({ notes: { n1: [], n2: [] } });
+  const jira = (/** @type {Parameters<typeof jiraOver>[2]} */ hook = undefined) => jiraOver({ "project = PROJ": ["A-1", "B-2"] }, world, hook);
+  await round(jira(), store, [target]);
+  await round(jira(), store, [target]);
+  world["A-1"] = mkIssue("A-1", { updated: "2026-12-05T10:00:00.000Z", fields: { summary: "new" } });
+  world["B-2"] = mkIssue("B-2", { updated: "2026-12-05T11:00:00.000Z" });
+  return { store, jira, title: () => store.notes.get("n1")?.[0]?.title };
+}
+/** The `updated >=` bound of each batch that `jira` was asked. @param {any} jira */
+const batchSince = (jira) => jira.calls.filter((/** @type {any} */ c) => isBatch(c.jql)).map((/** @type {any} */ c) => /updated >= "([^"]+)"/.exec(c.jql)?.[1]);
+
+test("after a round that stopped between the tickets and the lines, the next round shows the new title, and the one after asks from the watermark (5yr4)", async () => {
+  for (const stop of ["cancel", "rate"]) {
+    const { store, jira, title } = await behindEnv();
+    const cut = jira((jql) => { if (stop === "rate" && isBatch(jql) && jql.includes("OTHER")) throw jiraErr("rate"); return undefined; });
+    const upsert = store.state.setWatermark;
+    if (stop === "cancel") {
+      let stopped = false;
+      cut.cancelled = () => stopped;
+      store.state.setWatermark = async (...a) => { const ok = await upsert(...a); stopped = true; return ok; };
+    }
+    await round(cut, store, [target1, target2]);
+    store.state.setWatermark = upsert;
+    assert.equal(title(), "A-1 old", `${stop}: the round stopped before the lines`);
+    assert.equal((await store.state.getWatermark("t1"))?.wm, Date.parse("2026-12-05T11:00:00Z"), `${stop}: the watermark is saved (96d)`);
+    await round(jira(), store, [target1]);
+    assert.equal(title(), "A-1 new", stop);
+    const next = jira();
+    await round(next, store, [target1]);
+    assert.deepEqual(batchSince(next), ["2026-12-05 10:58"], `${stop}: from the watermark again`);
+  }
+});
+
+test("a round that stopped in the first sync of a query makes the next one start from the beginning (5yr4)", async () => {
+  const store = fakeStore({ notes: { n1: [{ key: "A-1", title: "A-1 old" }], n2: [] } });
+  const world = { "A-1": mkIssue("A-1") };
+  await round(jiraOver({ "project = PROJ": ["A-1"] }, world, (jql) => { if (jql.includes("OTHER") && isBatch(jql)) throw jiraErr("rate"); return undefined; }), store, [target1, target2]);
+  const next = jiraOver({ "project = PROJ": ["A-1"] }, world);
+  await round(next, store, [target1]);
+  assert.deepEqual(batchSince(next), ["1970-01-01 00:00"]);
+  assert.equal(store.notes.get("n1")?.[0].title, "A-1 summary of A-1");
+});
+
+test("a failed note write keeps the mark, so the next round shows the new title; an unchanged round writes no state for the query (5yr4)", async () => {
+  const { store, jira, title } = await behindEnv();
+  const write = store.results.write;
+  store.results.write = async () => { throw new Error("note write failed"); };
+  await round(jira(), store, [target1]);
+  store.results.write = write;
+  await round(jira(), store, [target1]);
+  assert.equal(title(), "A-1 new");
+  /** @type {any[][]} */ const sent = [];
+  const set = store.state.setWatermark;
+  store.state.setWatermark = async (...a) => (sent.push(a), set(...a));
+  await round(jira(), store, [target1]);
+  assert.deepEqual(sent, []);
+});
+
+test("a switch to a table leaves no mark, and a batch cut at 500 sets none (5yr4)", async () => {
+  const { store, jira } = await behindEnv();
+  const other = (/** @type {string} */ jql) => { if (isBatch(jql) && jql.includes("OTHER")) throw jiraErr("rate"); return undefined; };
+  await round(jira(other), store, [target1, target2]);
+  assert.equal((await store.state.getWatermark("t1"))?.behind, Date.parse(UPDATED_1));
+  await round(jira(), store, [{ ...target1, form: "table" }]);
+  assert.equal((await store.state.getWatermark("t1"))?.behind, undefined);
+
+  const many = Array.from({ length: 501 }, (_, i) => `M-${i}`);
+  const world = Object.fromEntries(many.map((k, i) => [k, mkIssue(k, { updated: new Date(Date.parse(UPDATED_1) + i * 60_000).toISOString() })]));
+  const cut = fakeStore({ notes: { n1: [], n2: [] } });
+  await round(jiraOver({ "project = PROJ": many }, world, other), cut, [target1, target2]);
+  const saved = await cut.state.getWatermark("t1");
+  assert.ok(saved?.wm, "the batch moves on");
+  assert.equal(saved.behind, undefined);
 });
 
 test("an empty first query stores no clock-based watermark (gz1)", async () => {
@@ -1139,6 +1399,24 @@ test("a round whose lock another device took writes nothing more and reports it 
   assert.equal(await store.state.getRound(), T0 + 5, "its lock stays");
 });
 
+test("tickets that came before a refused page are stored, and a missing one is not asked again (x3tq)", async () => {
+  const world = { "A-1": mkIssue("A-1"), "A-2": mkIssue("A-2") };
+  const store = fakeStore({ notes: { n1: [] } });
+  const jira = jiraOver({ "project = PROJ": ["A-1", "A-2"] }, world, (jql) => (isBatch(jql) ? { issues: [] } : undefined));
+  const refusal = jiraErr("bad-request");
+  const search = jira.search;
+  jira.search = async function* (jql, fields) {
+    for await (const issue of search(jql, fields)) {
+      if (jql.startsWith("key in") && issue.key === "A-2") throw refusal; // the second page
+      yield issue;
+    }
+  };
+  const res = await round(jira, store, [target1]);
+  assert.deepEqual([...store.rows.keys()], ["A-1"]);
+  assert.equal(jira.calls.filter((c) => c.jql.startsWith("key in") && c.jql.includes("A-2")).length, 1);
+  assert.deepEqual(res.errors?.map((/** @type {any} */ e) => [e.message, e.query]), [[refusal.message, 'query "project = PROJ"']]);
+});
+
 test("links are asked in chunks of 500 (q3u)", async () => {
   const links = Array.from({ length: 600 }, (_, i) => ({ line: `L${i}`, page: "P", key: `K-${i}`, title: `K-${i} x` }));
   const jira = fakeJira({ respond: (jql) => ({ issues: (jql.match(/K-\d+/g) ?? []).map((k) => mkIssue(k)) }) });
@@ -1179,34 +1457,63 @@ test("upsertKeys fetches keys at a level in chunks and upserts them through the 
 
 const nowDeps = (/** @type {any} */ jira, /** @type {any} */ store) => ({ jira, store, config: cfg(), session: newSession({ timeZone: "UTC" }), now: fixedNow() });
 
-test("upsertNow upserts one key at the given level and holds the lock only while it runs (kvl7.14)", async () => {
+/** Counts the writes of the shared round. @param {any} store @returns {number[]} */
+const roundWrites = (store) => {
+  /** @type {number[]} */ const sent = [];
+  const set = store.state.setRound;
+  store.state.setRound = async (/** @type {number} */ ms) => (sent.push(ms), set(ms));
+  return sent;
+};
+
+test("upsertNow upserts one key at the given level and never writes the shared round (kvl7.14, 5225)", async () => {
   const store = fakeStore({ state: { round: T0 - 3_600_000 } });
-  /** @type {Array<number | null>} */ const during = [];
-  const upsert = store.tickets.upsert;
-  store.tickets.upsert = async (/** @type {any[]} */ ...a) => { during.push(await store.state.getRound()); return /** @type {any} */ (upsert)(...a); };
+  const sent = roundWrites(store);
   const jira = jiraOver({}, { "A-1": mkIssue("A-1") });
   const res = /** @type {any} */ (await upsertNow(nowDeps(jira, store), ["A-1"], "complete"));
   assert.deepEqual([...res.fetched.keys()], ["A-1"]);
   assert.equal(store.writes.upserts, 1);
   assert.ok(store.upserted[0].own.parts.comments, "at the asked level");
   assert.ok(jira.calls[0].fields.includes("comment"));
-  assert.deepEqual(during, [T0], "the lock is held during the upsert");
-  assert.equal(await store.state.getRound(), T0 - 3_600_000, "the previous round is back");
+  assert.deepEqual(sent, []);
 });
 
-test("upsertNow with no previous round leaves one that is already old (kvl7.14)", async () => {
-  const store = fakeStore();
-  await upsertNow(nowDeps(jiraOver({}, { "A-1": mkIssue("A-1") }), store), ["A-1"], "minimal");
-  assert.equal(await store.state.getRound(), T0 - 600_000);
+
+test("upsertNow returns the halted outcome of an auth failure, and a rate limit sets only the local cooldown (kvl7.14, 5225)", async () => {
+  for (const kind of ["auth", "rate"]) {
+    const store = fakeStore({ state: { round: T0 - 3_600_000 } });
+    const sent = roundWrites(store);
+    const deps = nowDeps(fakeJira({ respond: () => { throw jiraErr(kind); } }), store);
+    const res = /** @type {any} */ (await upsertNow(deps, ["A-1"], "minimal"));
+    assert.equal(res.halted, kind === "auth" ? "auth" : undefined);
+    assert.equal(res.errors.length, 1);
+    assert.equal(deps.session.localCooldownUntil > T0, kind === "rate");
+    assert.equal(store.writes.upserts, 0);
+    assert.deepEqual(sent, []);
+  }
 });
 
-test("upsertNow returns the halted outcome of an auth failure and restores the round (kvl7.14)", async () => {
-  const store = fakeStore({ state: { round: T0 - 3_600_000 } });
-  const jira = fakeJira({ respond: () => { throw jiraErr("auth"); } });
-  const res = /** @type {any} */ (await upsertNow(nowDeps(jira, store), ["A-1"], "minimal"));
-  assert.equal(res.halted, "auth");
-  assert.equal(store.writes.upserts, 0);
-  assert.equal(await store.state.getRound(), T0 - 3_600_000);
+test("upsertNow on one device does not stop the round of another that renews its lock meanwhile (5225)", async () => {
+  const store = fakeStore({ notes: { n1: [] } });
+  let t = T0;
+  /** @type {() => void} */ let answer = () => {};
+  const asked = new Promise((r) => { answer = () => r(undefined); });
+  /** @type {Promise<any> | null} */ let other = null;
+  const deviceB = { ...fakeJira(), search: async function* () { await asked; yield mkIssue("B-9"); } };
+  const upsert = store.tickets.upsert;
+  store.tickets.upsert = async (/** @type {[any, any, any]} */ ...a) => {
+    if (!other) {
+      other = upsertNow({ ...nowDeps(deviceB, store), now: () => T0 + 1_000 }, ["B-9"], "minimal");
+      await new Promise((r) => setTimeout(r)); // device B now waits for Jira
+      t += 300_000; // device A renews its lock at its next write
+    }
+    return upsert(...a);
+  };
+  const world = { "A-1": mkIssue("A-1"), "A-2": mkIssue("A-2") };
+  const res = await refresh({ jira: jiraOver({ "project = PROJ": ["A-1", "A-2"] }, world), store, config: cfg([target1]), session: newSession({ timeZone: "UTC" }), now: () => t, reconcile: false });
+  answer();
+  assert.deepEqual([...(await /** @type {any} */ (other)).fetched.keys()], ["B-9"]);
+  assert.equal(res.errors, undefined);
+  assert.deepEqual(store.notes.get("n1")?.map((l) => l.key), ["A-1", "A-2"]);
 });
 
 // ---------------------------------------------------------------- the daily orphan pass (kvl7.9)
@@ -1355,6 +1662,17 @@ test("a key pinned complete whose only link entry is marked not found, with no r
   assert.ok(jiraLive.calls.some((c) => c.jql === `key in (${fx.key})` && c.fields.includes("comment")), "fetched at complete");
 });
 
+test("an off pinned entry whose key Jira answers 400 does not stop a query member from being stored in the round (rivm)", async () => {
+  const member = mkIssue("M-1", { updated: UPDATED_1 });
+  const fp = JSON.stringify({ jql: target1.jql, level: target1.level, note: target1.note, template: TEMPLATE, site: SITE });
+  const store = fakeStore({ notes: { n1: [] }, links: [pinLink("D-9", { level: "minimal", off: true })], state: { watermarks: { t1: { wm: T0 - 3_600_000, fp } } } });
+  const jira = jiraOver({ "project = PROJ": ["M-1"] }, { "M-1": member }, (jql) => {
+    if (jql.includes("D-9")) throw jiraErr("bad-request");
+  });
+  await round(jira, store, [target1]);
+  assert.ok(store.upserted.some((u) => u.key === "M-1"), "the member is stored in the first round");
+});
+
 // ---------------------------------------------------------------- editable fields per level (kvl7.22)
 
 test("after a field is added to minimal, a round fetches every stored ticket by key without the updated filter and rewrites its fields part; a second round fetches none unfiltered (kvl7.22)", async () => {
@@ -1419,4 +1737,358 @@ test("a hidden-store key whose row has no level (old format) is fetched without 
   const asked = jira.calls.filter((c) => c.jql.includes("key in ("));
   assert.ok(asked.length === 1 && !asked[0].jql.includes("updated >="));
   assert.equal(store.rows.get(fx.key)?.level, "minimal");
+});
+
+// ---------------------------------------------------------------- table notes (kvl7.25)
+
+const tableTarget = { ...target1, form: "table" };
+/** The data rows of a note's table: its cells, the key cell first. @param {ReturnType<typeof fakeStore>} store */
+const tableRows = (store) => (store.tables.get("n1")?.md ?? "").split("\n").slice(2).map((l) => l.slice(2, -2).split(" | "));
+const keyCell = (/** @type {string} */ k) => `[${k}](https://${SITE}/browse/${k})`;
+
+test("a table query writes a header and one row per ticket in query order, with the fields of its level (kvl7.25)", async () => {
+  const world = { "A-1": mkIssue("A-1"), "B-2": mkIssue("B-2", { updated: "2026-12-02T10:00:00.000Z" }) };
+  const store = fakeStore({ notes: { n1: [{ key: "OLD-1" }] } });
+  const res = await round(jiraOver({ "project = PROJ": ["B-2", "A-1"] }, world), store, [tableTarget]);
+  assert.equal(res.errors, undefined);
+  assert.equal(res.written, 3, "two records and one table");
+  assert.deepEqual(store.tables.get("n1")?.keys, ["B-2", "A-1"]);
+  assert.equal(store.tables.get("n1")?.md.split("\n")[0], "| Key | Summary | Status |");
+  assert.deepEqual(tableRows(store), [[keyCell("B-2"), "summary of B-2", "To Do"], [keyCell("A-1"), "summary of A-1", "To Do"]]);
+  assert.deepEqual(store.resultEntries, [], "the list writer did not run");
+});
+
+test("a table ticket without a column field is fetched once by key, then its cell is empty (kvl7.25)", async () => {
+  const fields = { minimal: [{ id: "summary", name: "Summary" }, { id: "customfield_1", name: "Team" }], extended: [], complete: [] };
+  const world = { "A-1": mkIssue("A-1"), "B-2": mkIssue("B-2", { fields: { customfield_1: { value: "Red" } } }) };
+  const jira = jiraOver({ "project = PROJ": ["A-1", "B-2"] }, world);
+  const store = fakeStore({ notes: { n1: [] } });
+  const res = await round(jira, store, [tableTarget], { config: { fields } });
+  assert.equal(res.errors, undefined);
+  assert.deepEqual(jira.calls.filter((c) => c.jql.startsWith("key in")).map((c) => c.jql), ["key in (A-1)"]);
+  assert.deepEqual(tableRows(store), [[keyCell("A-1"), "summary of A-1", ""], [keyCell("B-2"), "summary of B-2", "Red"]]);
+});
+
+test("a current cached issue that lacks a column field is fetched, at the highest of its own and the query's level (kvl7.25)", async () => {
+  const issue = mkIssue("A-1", { fields: { priority: { name: "High" }, assignee: null, description: null, comment: { comments: [], total: 0 } } });
+  const { priority: _, ...bare } = issue.fields;
+  const q = { ...tableTarget, level: "extended" };
+  const fp = JSON.stringify({ jql: q.jql, level: q.level, note: q.note, template: TEMPLATE, site: SITE });
+  const store = fakeStore({ notes: { n1: [] }, links: [{ line: "l", page: "p", key: "A-1", title: "t", level: "complete" }], tickets: [rowOf(issue, "complete")], state: { watermarks: { t1: { wm: T0, fp }, ...linkWm(T0) } } });
+  const session = newSession({ timeZone: "UTC" });
+  session.issueCache.set("A-1", { ...issue, fields: bare });
+  const jira = jiraOver({ "project = PROJ": ["A-1"] }, { "A-1": issue });
+  await round(jira, store, [q], { session });
+  const asked = jira.calls.filter((c) => c.jql === "key in (A-1)");
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0].fields.includes("comment"), "at complete, the level of its pin");
+  assert.deepEqual(tableRows(store), [[keyCell("A-1"), "summary of A-1", "To Do", "High", ""]]);
+});
+
+test("a ticket that Jira does not return leaves the table as it is, with a report (kvl7.25)", async () => {
+  const gone = mkIssue("A-2");
+  const store = fakeStore({ notes: { n1: [] }, tables: { n1: { keys: ["OLD-1"], signature: "old" } }, state: DAILY });
+  const jira = jiraOver({ "project = PROJ": ["A-1"] }, { "A-1": mkIssue("A-1") }, (jql, fields) => (isMembership(jql, fields) ? { issues: [mkIssue("A-1"), gone] } : undefined));
+  const res = await round(jira, store, [tableTarget], { reconcile: true });
+  assert.equal(store.tables.get("n1")?.signature, "old");
+  assert.match(String(res.errors?.at(-1)), /query "project = PROJ".*A-2.*table/);
+  assert.deepEqual([...store.orphanCalls[0].regionKeys].sort(), ["A-1", "A-2", "OLD-1"], "every key stays protected");
+});
+
+test("an unchanged table asks only the membership: no by-key fetch and no write, also on a device with an empty cache (kvl7.25)", async () => {
+  const world = { "A-1": mkIssue("A-1") };
+  const store = fakeStore({ notes: { n1: [] } });
+  await round(jiraOver({ "project = PROJ": ["A-1"] }, world), store, [tableTarget]);
+  const first = { ...store.writes };
+  const batchEmpty = (/** @type {string} */ jql) => (isBatch(jql) ? { issues: [] } : undefined);
+  const jira = jiraOver({ "project = PROJ": ["A-1"] }, world, batchEmpty);
+  const res = await round(jira, store, [tableTarget]);
+  assert.equal(res.errors, undefined);
+  assert.ok(!jira.calls.some((c) => c.jql === "key in (A-1)"), JSON.stringify(jira.calls));
+  assert.deepEqual(store.writes, first);
+  world["A-1"] = mkIssue("A-1", { updated: "2026-12-05T10:00:00.000Z", fields: { summary: "new" } }); // positive control: a moved update time writes again
+  await round(jiraOver({ "project = PROJ": ["A-1"] }, world), store, [tableTarget]);
+  assert.equal(tableRows(store)[0][1], "new");
+});
+
+test("a changed field list or field name writes the table again (kvl7.25)", async () => {
+  const world = { "A-1": mkIssue("A-1") };
+  const store = fakeStore({ notes: { n1: [] } });
+  const heads = [];
+  for (const name of ["Status", "State"]) {
+    await round(jiraOver({ "project = PROJ": ["A-1"] }, world), store, [tableTarget], { config: { fields: { minimal: [{ id: "summary", name: "Summary" }, { id: "status", name }], extended: [], complete: [] } } });
+    heads.push(store.tables.get("n1")?.md.split("\n")[0]);
+  }
+  assert.deepEqual(heads, ["| Key | Summary | Status |", "| Key | Summary | State |"]);
+});
+
+test("200 tickets give 199 rows and a message, and the keys past the last row stay protected (kvl7.25)", async () => {
+  const many = Array.from({ length: 200 }, (_, i) => `M-${i + 1}`);
+  const world = Object.fromEntries(many.map((k) => [k, mkIssue(k)]));
+  const store = fakeStore({ notes: { n1: [] }, tables: { n1: { keys: ["OLD-1"], signature: "old" } }, state: DAILY });
+  const res = await round(jiraOver({ "project = PROJ": many }, world), store, [tableTarget], { reconcile: true });
+  assert.equal(tableRows(store).length, 199);
+  assert.deepEqual(store.tables.get("n1")?.keys, many.slice(0, 199));
+  assert.match(String(res.errors?.at(-1)), /query "project = PROJ".*199.*: 1 ticket is not shown/);
+  const kept = store.orphanCalls[0].regionKeys;
+  assert.ok(kept.has("M-200") && kept.has("OLD-1"));
+});
+
+test("a membership cut at 500 says at least how many tickets a table leaves out, and nothing about kept lines (kvl7.25)", async () => {
+  const many = Array.from({ length: 501 }, (_, i) => `M-${i}`);
+  const world = Object.fromEntries(many.map((k) => [k, mkIssue(k)]));
+  const store = fakeStore({ notes: { n1: [{ key: "OLD-1" }] } });
+  const res = await round(jiraOver({ "project = PROJ": many }, world, (jql) => (isBatch(jql) ? { issues: many.slice(0, 500).map((k) => world[k]) } : undefined)), store, [tableTarget]);
+  const said = (res.errors ?? []).map(String);
+  assert.ok(said.some((e) => /at least 301 tickets are not shown/.test(e)), said.join("\n"));
+  assert.ok(!said.some((e) => /not removed/.test(e)));
+  assert.deepEqual(store.tables.get("n1")?.keys, many.slice(0, 199), "a held key is not appended");
+});
+
+test("a table query without tickets clears the region through the list writer; a gone note is reported (kvl7.25)", async () => {
+  const store = fakeStore({ notes: { n1: [] }, tables: { n1: { keys: ["OLD-1"], signature: "old" } } });
+  await round(jiraOver({}, {}), store, [tableTarget]);
+  assert.deepEqual(store.resultEntries, [{ guid: "n1", entries: [] }]);
+  assert.equal(store.tables.has("n1"), false);
+  const res = await round(jiraOver({ "project = PROJ": ["A-1"] }, { "A-1": mkIssue("A-1") }), fakeStore(), [tableTarget]);
+  assert.match(String(res.errors?.at(-1)), /the note of query "project = PROJ" no longer exists/);
+});
+
+test("a list write over the keys of a table fetches the ticket of each line it creates, and a truncated one appends no table key (1x92)", async () => {
+  const tables = { n1: { keys: ["A-1"], signature: "old" } };
+  const issue = mkIssue("A-1");
+  const store = fakeStore({ notes: { n1: [] }, tables, tickets: [rowOf(issue, "minimal")], state: { watermarks: linkWm(T0) } });
+  const batchEmpty = (/** @type {string} */ jql) => (isBatch(jql) ? { issues: [] } : undefined);
+  const jira = jiraOver({ "project = PROJ": ["A-1"] }, { "A-1": issue }, batchEmpty);
+  await round(jira, store, [target1]);
+  assert.equal(jira.calls.filter((c) => c.jql === "key in (A-1)").length, 1);
+  assert.equal(store.notes.get("n1")?.[0].title, "A-1 summary of A-1");
+
+  const many = Array.from({ length: 501 }, (_, i) => `M-${i}`);
+  const cut = fakeStore({ notes: { n1: [{ key: "OLD-1" }] }, tables });
+  await round(jiraOver({ "project = PROJ": many }, Object.fromEntries(many.map((k) => [k, mkIssue(k)])), batchEmpty), cut, [target1]);
+  assert.deepEqual(cut.notes.get("n1")?.map((l) => l.key), [...many.slice(0, 500), "OLD-1"]);
+});
+
+test("a refused fetch for a table leaves the table and is the only error (etsf)", async () => {
+  const issue = mkIssue("A-1");
+  const store = fakeStore({ notes: { n1: [] }, tables: { n1: { keys: ["A-1"], signature: "old" } }, tickets: [rowOf(issue, "minimal")], state: { watermarks: linkWm(T0) } });
+  const refusal = jiraErr("forbidden");
+  const jira = jiraOver({ "project = PROJ": ["A-1"] }, { "A-1": issue }, (jql) => {
+    if (jql === "key in (A-1)") throw refusal;
+    return isBatch(jql) ? { issues: [] } : undefined;
+  });
+  const res = await round(jira, store, [tableTarget]);
+  assert.equal(store.tables.get("n1")?.signature, "old");
+  assert.deepEqual(res.errors?.map((/** @type {any} */ e) => [e.message, e.query]), [[refusal.message, 'query "project = PROJ"']]);
+});
+
+test("a table key that Jira omits is asked by key once per round, with one report (zka4)", async () => {
+  const store = fakeStore({ notes: { n1: [] }, tables: { n1: { keys: ["OLD-1"], signature: "old" } } });
+  const jira = jiraOver({}, {}, (jql, fields) => (isMembership(jql, fields) ? { issues: [mkIssue("A-1")] } : undefined));
+  const res = await round(jira, store, [tableTarget]);
+  assert.equal(jira.calls.filter((c) => c.jql === "key in (A-1)").length, 1);
+  assert.equal(store.tables.get("n1")?.signature, "old");
+  assert.equal(res.errors?.length, 1);
+  assert.match(String(res.errors?.[0]), /did not return A-1/);
+});
+
+test("a ticket that a list fetched and that Jira refuses at the level of a table leaves the table, with no empty cells (zka4)", async () => {
+  const store = fakeStore({ notes: { n1: [], n2: [] }, tables: { n1: { keys: ["A-1"], signature: "old" } } });
+  const refusal = jiraErr("forbidden");
+  const jira = jiraOver({ "project = PROJ": ["A-1"], "project = OTHER": ["A-1"] }, { "A-1": mkIssue("A-1") }, (jql) => {
+    if (jql.startsWith("key in")) throw refusal;
+    return isBatch(jql) && jql.includes("PROJ") ? { issues: [] } : undefined;
+  });
+  const res = await round(jira, store, [{ ...tableTarget, level: "extended" }, target2]);
+  assert.equal(jira.calls.filter((c) => c.jql === "key in (A-1)").length, 1);
+  assert.equal(store.tables.get("n1")?.signature, "old");
+  assert.equal(store.notes.get("n2")?.[0].title, "A-1 summary of A-1", "the list shows the ticket");
+  assert.deepEqual(res.errors, [refusal]);
+});
+
+test("a cached ticket that leaves the cache, or loses a field there, during a by-key fetch keeps its row and its line title (mull)", async () => {
+  const a = mkIssue("A-1");
+  const b = mkIssue("B-2");
+  const { status: _, ...bare } = a.fields;
+  for (const replacement of [undefined, { ...a, fields: bare }]) {
+    for (const target of [tableTarget, target1]) {
+      const store = fakeStore({ notes: { n1: [] }, tickets: [rowOf(a, "minimal"), rowOf(b, "minimal")], state: { watermarks: linkWm(T0) } });
+      const session = newSession({ timeZone: "UTC" });
+      cacheIssue(session, "A-1", a);
+      const jira = jiraOver({ "project = PROJ": ["A-1", "B-2"] }, { "A-1": a, "B-2": b }, (jql) => {
+        if (jql === "key in (B-2)") { session.issueCache.delete("A-1"); if (replacement) session.issueCache.set("A-1", replacement); }
+        return isBatch(jql) ? { issues: [] } : undefined;
+      });
+      const res = await round(jira, store, [target], { session });
+      assert.equal(res.errors, undefined);
+      if (target === tableTarget) assert.deepEqual(tableRows(store), [[keyCell("A-1"), "summary of A-1", "To Do"], [keyCell("B-2"), "summary of B-2", "To Do"]]);
+      else assert.deepEqual(store.notes.get("n1")?.map((l) => l.title), ["A-1 summary of A-1", "B-2 summary of B-2"]);
+    }
+  }
+});
+
+test("a round cancelled during a lock renewal, a by-key fetch or the read of a note writes nothing more (4wvc)", async () => {
+  const issue = mkIssue("A-1");
+  const seed = () => fakeStore({ notes: { n1: [] }, tickets: [rowOf(issue, "minimal")], state: { watermarks: linkWm(T0) } });
+  const batchEmpty = (/** @type {string} */ jql) => (isBatch(jql) ? { issues: [] } : undefined);
+  let stopped = false;
+  const run = async (/** @type {any} */ store, /** @type {any} */ jira, /** @type {any} */ target, now = fixedNow()) => {
+    stopped = false;
+    jira.cancelled = () => stopped;
+    await refresh({ jira, store, config: cfg([target]), session: newSession({ timeZone: "UTC" }), now, reconcile: false });
+    assert.equal(stopped, true);
+    assert.deepEqual(store.log, []);
+  };
+
+  const renewal = fakeStore({ notes: { n1: [] } });
+  let t = T0;
+  const set = renewal.state.setRound;
+  let sent = 0;
+  renewal.state.setRound = async (/** @type {number} */ ms) => { if (++sent === 2) stopped = true; return set(ms); };
+  await run(renewal, jiraOver({ "project = PROJ": ["A-1"] }, { "A-1": issue }, (jql) => { if (isBatch(jql)) t += 120_000; return undefined; }), target1, () => t);
+
+  await run(seed(), jiraOver({ "project = PROJ": ["A-1"] }, { "A-1": issue }, (jql) => { if (jql === "key in (A-1)") stopped = true; return batchEmpty(jql); }), target1);
+
+  const table = seed();
+  const read = table.results.read;
+  table.results.read = async (/** @type {string} */ g) => { stopped = true; return read(g); };
+  await run(table, jiraOver({ "project = PROJ": ["A-1"] }, { "A-1": issue }), tableTarget);
+});
+
+// ---------------------------------------------------------------- a moved key (0uhd)
+
+/** A Jira that answers the asked key ABC-1 with the issue `world["ABC-1"]`, moved to NEW-1. @param {Record<string, any>} world */
+const movedJira = (world) => jiraOver({}, world, (jql) => (jql === "key = ABC-1" ? { issues: [world["ABC-1"]] } : undefined));
+/** The by-key requests that ask for ABC-1 whatever its `updated` is. @param {any} jira */
+const unfiltered = (jira) => jira.calls.map((/** @type {any} */ c) => c.jql).filter((/** @type {string} */ q) => q === "key = ABC-1" || (/^key in \([^)]*ABC-1/.test(q) && !q.includes("updated >=")));
+
+test("a pinned key that moved is stored under the old key, and the next round neither asks for it unfiltered nor writes (0uhd)", async () => {
+  const jira = movedJira({ "ABC-1": mkIssue("NEW-1") });
+  const store = fakeStore({ links: [pinLink("ABC-1", { level: "minimal" })] });
+  await round(jira, store, []);
+  assert.deepEqual([...store.rows.keys()], ["ABC-1"]);
+  assert.equal(store.links.get("L1|ABC-1")?.title, "NEW-1 summary of NEW-1");
+  const before = { ...store.writes };
+  jira.calls.length = 0;
+  await round(jira, store, []);
+  assert.deepEqual(unfiltered(jira), []);
+  assert.deepEqual(store.writes, before);
+});
+
+test("the daily round updates the record of a moved key (0uhd)", async () => {
+  const world = { "ABC-1": mkIssue("NEW-1") };
+  const jira = movedJira(world);
+  const store = fakeStore({ links: [pinLink("ABC-1", { level: "minimal" })] });
+  await round(jira, store, []);
+  world["ABC-1"] = mkIssue("NEW-1", { updated: "2026-12-02T10:00:00.000+0000", fields: { summary: "changed" } });
+  store.upserted.length = 0;
+  await round(jira, store, [], { reconcile: true });
+  assert.deepEqual(store.upserted.map((u) => u.key), ["ABC-1"]);
+  assert.equal(store.links.get("L1|ABC-1")?.title, "NEW-1 changed");
+});
+
+test("a stale record of a moved key with no link entry is updated once, not asked unfiltered in every round (0uhd)", async () => {
+  const jira = movedJira({ "ABC-1": mkIssue("NEW-1") });
+  const store = fakeStore({ tickets: [{ ...rowOf(mkIssue("ABC-1"), "minimal"), setId: "old" }], state: { watermarks: linkWm(T0 - 3_600_000) } });
+  await round(jira, store, []);
+  assert.deepEqual(store.upserted.map((u) => u.key), ["ABC-1"]);
+  jira.calls.length = 0;
+  await round(jira, store, []);
+  assert.deepEqual(unfiltered(jira), []);
+});
+
+test("a moved ticket that changed after the links watermark is updated in the next normal round, and the round after sends one link request (8fmq)", async () => {
+  const jira = movedJira({ "ABC-1": mkIssue("NEW-1", { updated: "2026-12-02T10:00:00.000+0000", fields: { summary: "changed" } }) });
+  const store = fakeStore({ links: [pinLink("ABC-1", { level: "minimal" })], tickets: [rowOf(mkIssue("ABC-1"), "minimal")], state: { watermarks: linkWm(Date.parse("2026-12-01T12:00:00Z")) } });
+  await round(jira, store, []);
+  assert.deepEqual(store.upserted.map((u) => u.key), ["ABC-1"]);
+  assert.equal(store.links.get("L1|ABC-1")?.title, "NEW-1 changed");
+  jira.calls.length = 0;
+  await round(jira, store, []);
+  assert.equal(jira.calls.length, 1);
+});
+
+// ---------------------------------------------------------------- a message names its query (11ao)
+
+const LONG_JQL = 'project = PROJ\nAND status = "In Progress" AND assignee = currentUser()';
+const LONG_NAME = 'query "project = PROJ AND status = "In Progress…"';
+
+test("a gone note names its query by the JQL, on one line and cut to 40 characters, and says what to do (11ao)", async () => {
+  const res = await round(jiraOver({}, {}), fakeStore({ notes: {} }), [{ ...target1, jql: LONG_JQL }]);
+  assert.equal(/** @type {any} */ (res.errors?.[0]).message, `the note of ${LONG_NAME} no longer exists — open Jira settings and remove the query or choose another note`);
+});
+
+test("a cut batch names its query by the JQL, never by its id (11ao)", async () => {
+  const many = Array.from({ length: 501 }, (_, i) => `M-${i}`);
+  const world = Object.fromEntries(many.map((k) => [k, mkIssue(k)]));
+  const res = await round(jiraOver({ "project = PROJ": many }, world), fakeStore({ notes: { n1: [] } }), [target1]);
+  assert.deepEqual(res.errors?.map((/** @type {any} */ e) => e.message.split(":")[0]), ['query "project = PROJ"', 'query "project = PROJ"']);
+});
+
+test("a 400 of one query carries its name on a copy of the error, in the membership and in the batch (11ao)", async () => {
+  for (const fails of [isMembership, isBatch]) {
+    const thrown = Object.freeze(jiraErr("bad-request"));
+    const jira = jiraOver({ "project = PROJ": ["A-1"] }, { "A-1": mkIssue("A-1") }, (jql, fields) => { if (fails(jql, fields)) throw thrown; return undefined; });
+    const res = await round(jira, fakeStore({ notes: { n1: [] } }), [target1]);
+    const [e] = /** @type {any[]} */ (res.errors);
+    assert.deepEqual([e.kind, e.message, e.query], ["bad-request", thrown.message, 'query "project = PROJ"']);
+  }
+});
+
+test("a store throw while a query's note is written carries the query's name (11ao)", async () => {
+  const store = fakeStore({ notes: { n1: [] } });
+  store.results.write = async () => { throw Object.freeze(new Error("region clash")); };
+  const res = await round(jiraOver({ "project = PROJ": ["A-1"] }, { "A-1": mkIssue("A-1") }), store, [target1]);
+  const [e] = /** @type {any[]} */ (res.errors);
+  assert.deepEqual([e.message, e.query], ["region clash", 'query "project = PROJ"']);
+});
+
+test("a refused by-key chunk is named only when one query alone holds its keys (11ao)", async () => {
+  const refuse = (/** @type {string} */ jql) => { if (jql.startsWith("key in")) throw jiraErr("bad-request"); return isBatch(jql) ? { issues: [] } : undefined; };
+  const named = async (/** @type {Record<string, string[]>} */ queries) => {
+    const res = await round(jiraOver(queries, { "A-1": mkIssue("A-1") }, refuse), fakeStore({ notes: { n1: [], n2: [] } }), [target1, target2]);
+    return /** @type {any[]} */ (res.errors)[0].query;
+  };
+  assert.equal(await named({ "project = PROJ": ["A-1"], "project = OTHER": [] }), 'query "project = PROJ"');
+  assert.equal(await named({ "project = PROJ": ["A-1"], "project = OTHER": ["A-1"] }), undefined);
+});
+
+test("upsertNow returns the errors of a normal run beside fetched and failed (7og2)", async () => {
+  const deps = nowDeps(fakeJira({ respond: () => { throw jiraErr("forbidden"); } }), fakeStore({}));
+  const res = /** @type {any} */ (await upsertNow(deps, ["A-1"], "minimal"));
+  assert.deepEqual([res.fetched.size, res.failed.size, res.errors?.map((/** @type {any} */ e) => e.kind)], [0, 0, ["forbidden"]]);
+});
+
+test("a moved ticket's reply under its new key is not stored at the old key's level (06ya)", async () => {
+  const moved = mkIssue("NEW-1");
+  const store = fakeStore({ tickets: [rowOf(mkIssue("OLD-1"), "minimal"), rowOf(moved, "extended")], state: { watermarks: linkWm(T0) } });
+  const jira = fakeJira({ respond: (jql) => ({ issues: jql.includes("OLD-1") ? [moved] : [] }) });
+  await round(jira, store, []);
+  assert.deepEqual(store.log.filter((w) => w.kind === "ticket" && w.id === "NEW-1"), []);
+});
+
+test("a query over the cap never downgrades the stamp of a ticket it did not list (06ya)", async () => {
+  const fx = loadFixture("DEMOPL-4733");
+  const changed = { ...fx, fields: { ...fx.fields, status: { name: "Done" } } };
+  const many = Array.from({ length: 501 }, (_, i) => `M-${i}`);
+  const world = Object.fromEntries([[fx.key, changed], ...many.map((k) => [k, mkIssue(k)])]);
+  const q1 = { id: "q1", jql: "project = Q1", note: "n1", level: "minimal" };
+  const q2 = { id: "q2", jql: "project = Q2", note: "n2", level: "complete" };
+  const jira = jiraOver({ "project = Q1": [fx.key], "project = Q2": many }, world, (jql) => (isBatch(jql) && jql.includes("project = Q2") ? { issues: [] } : undefined));
+  const store = fakeStore({ notes: { n1: [], n2: [] }, tickets: [rowOf(fx, "complete")] });
+  await round(jira, store, [q1, q2]);
+  const own = store.upserted.filter((u) => u.key === fx.key);
+  assert.ok(own.length >= 1 && own.every((u) => u.own.parts.comments), "every upsert of the key is at complete");
+});
+
+test("a link that moved to another line after fetchLinks is rewritten in the same round (0ya8)", async () => {
+  const store = fakeStore({ links: [{ line: "L1", page: "P1", key: "A-1", title: "A-1 old" }] });
+  const index = store.lines.index;
+  let split = false; // set while fetchLinks asks Jira, so after its read of the index
+  store.lines.index = () => index().map((/** @type {any} */ e) => (split ? { ...e, line: "L2" } : e));
+  /** @type {string[]} */ const rewritten = [];
+  store.lines.rewrite = async (/** @type {string} */ line) => (rewritten.push(line), "written");
+  await round(jiraOver({}, { "A-1": mkIssue("A-1") }, () => void (split = true)), store, []);
+  assert.deepEqual(rewritten, ["L2"]);
 });
